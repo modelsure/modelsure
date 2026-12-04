@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from .record import Call, is_omitted
+from .record import Call, is_omitted, system_text
 
 
 @dataclass
@@ -21,7 +21,7 @@ class Request:
 
     model: str
     messages: Any
-    system: Any
+    system: str
     tools: Any
     workload: str | None
     streaming: bool
@@ -73,9 +73,8 @@ class OpenAIChat:
 
     def request(self, kwargs: Mapping[str, Any]) -> Request:
         messages = _arg(kwargs, "messages") or []
-        system = next(
-            (_get(m, "content") for m in messages if _get(m, "role") in ("system", "developer")),
-            None,
+        system = system_text(
+            *(_get(m, "content") for m in messages if _get(m, "role") in ("system", "developer"))
         )
         return Request(
             model=str(_arg(kwargs, "model") or ""),
@@ -168,7 +167,13 @@ class OpenAIResponses:
         return Request(
             model=str(_arg(kwargs, "model") or ""),
             messages=messages,
-            system=instructions,
+            system=system_text(
+                *(
+                    _get(m, "content")
+                    for m in messages
+                    if _get(m, "role") in ("system", "developer")
+                )
+            ),
             tools=_arg(kwargs, "tools"),
             workload=_workload_from_metadata(kwargs),
             streaming=bool(_arg(kwargs, "stream")),
@@ -237,7 +242,7 @@ class AnthropicMessages:
         return Request(
             model=str(_arg(kwargs, "model") or ""),
             messages=messages,
-            system=system,
+            system=system_text(system),
             tools=_arg(kwargs, "tools"),
             workload=None,
             streaming=bool(_arg(kwargs, "stream")),
@@ -342,3 +347,172 @@ class _AnthropicStream:
 def _plain(value: Any) -> Any:
     dump = getattr(value, "model_dump", None)
     return dump(mode="json") if callable(dump) else value
+
+
+class GoogleGenAI:
+    """`client.models.generate_content` and `generate_content_stream` from `google-genai`."""
+
+    provider = "google"
+
+    def request(self, kwargs: Mapping[str, Any]) -> Request:
+        config = _arg(kwargs, "config")
+        system = _get(config, "system_instruction")
+        messages = _genai_messages(_arg(kwargs, "contents"))
+        if system is not None:
+            messages.insert(0, {"role": "system", "content": _genai_text(system)})
+        return Request(
+            model=str(_arg(kwargs, "model") or ""),
+            messages=messages,
+            system=_genai_text(system) if system is not None else "",
+            tools=_get(config, "tools"),
+            workload=_workload_from_labels(config),
+            streaming=False,
+        )
+
+    def finish(self, call: Call, result: Any) -> str | None:
+        stream = _GoogleStream()
+        stream.feed(result)
+        return stream.finish(call)
+
+    def stream(self) -> Accumulator:
+        return _GoogleStream()
+
+
+class _GoogleStream:
+    """Every chunk of a Gemini stream is a whole response object; text and calls add up."""
+
+    def __init__(self) -> None:
+        self.model: str | None = None
+        self.usage: Any = None
+        self.text: list[str] = []
+        self.calls: list[dict[str, Any]] = []
+
+    def feed(self, event: Any) -> bool:
+        self.model = _get(event, "model_version", self.model)
+        self.usage = _get(event, "usage_metadata", self.usage)
+        candidates = _get(event, "candidates", [])
+        first = False
+        for part in _get(_get(candidates[0], "content"), "parts", []) if candidates else []:
+            text = _get(part, "text")
+            if isinstance(text, str) and text and not _get(part, "thought", False):
+                self.text.append(text)
+                first = True
+            function = _get(part, "function_call")
+            if function is not None:
+                self.calls.append(
+                    {
+                        "id": _get(function, "id", ""),
+                        "name": _get(function, "name", ""),
+                        "arguments": json.dumps(
+                            _plain(_get(function, "args", {})), separators=(",", ":")
+                        ),
+                    }
+                )
+                first = True
+        return first
+
+    def finish(self, call: Call) -> str | None:
+        call.model = self.model or call.model
+        usage = self.usage
+        if usage is not None:
+            call.input_tokens = _int(_get(usage, "prompt_token_count"))
+            call.cached_tokens = _int(_get(usage, "cached_content_token_count"))
+            answer = _int(_get(usage, "candidates_token_count"))
+            thoughts = _int(_get(usage, "thoughts_token_count")) or 0
+            call.output_tokens = None if answer is None else answer + thoughts
+        call.tool_calls = self.calls or None
+        return "".join(self.text)
+
+
+def _workload_from_labels(config: Any) -> str | None:
+    value = _get(_get(config, "labels"), "workload")
+    return value if isinstance(value, str) and value else None
+
+
+def _genai_text(value: Any) -> str:
+    """Text of a Gemini system instruction: a string, a Content, a Part or a list of them."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list | tuple):
+        return "".join(_genai_text(v) for v in value)
+    parts = _get(value, "parts")
+    if parts is not None:
+        return _genai_text(list(parts))
+    text = _get(value, "text")
+    return text if isinstance(text, str) else ""
+
+
+def _genai_messages(contents: Any) -> list[dict[str, Any]]:
+    """Gemini `contents` (a string, Contents, Parts, or a list of them) as chat messages."""
+    if contents is None:
+        return []
+    items = list(contents) if isinstance(contents, list | tuple) else [contents]
+    messages: list[dict[str, Any]] = []
+    loose: list[Any] = []
+    for item in items:
+        if isinstance(item, str) or _get(item, "parts") is None:
+            loose.append(item)
+            continue
+        if loose:
+            messages.extend(_genai_content("user", loose))
+            loose = []
+        messages.extend(_genai_content(str(_get(item, "role", "user")), list(_get(item, "parts"))))
+    if loose:
+        messages.extend(_genai_content("user", loose))
+    return messages
+
+
+def _genai_content(role: str, parts: list[Any]) -> list[dict[str, Any]]:
+    """One Gemini Content as chat messages: text and media parts, tool calls, tool results."""
+    chat_role = "assistant" if role == "model" else role
+    content: list[dict[str, Any]] = []
+    calls: list[dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
+    for part in parts:
+        if isinstance(part, str):
+            content.append({"type": "text", "text": part})
+            continue
+        text = _get(part, "text")
+        media = _get(part, "inline_data") or _get(part, "file_data")
+        call = _get(part, "function_call")
+        response = _get(part, "function_response")
+        if isinstance(text, str):
+            content.append({"type": "text", "text": text})
+        elif media is not None:
+            mime = str(_get(media, "mime_type", "") or "")
+            kind = next((k for k in ("image", "audio", "video") if mime.startswith(k)), "file")
+            part_out: dict[str, Any] = {"type": kind, "mime": mime}
+            uri = _get(media, "file_uri")
+            if isinstance(uri, str):
+                part_out["url"] = uri
+            content.append(part_out)
+        elif call is not None:
+            calls.append(
+                {
+                    "id": _get(call, "id", ""),
+                    "type": "function",
+                    "function": {
+                        "name": _get(call, "name", ""),
+                        "arguments": json.dumps(_plain(_get(call, "args", {}))),
+                    },
+                }
+            )
+        elif response is not None:
+            results.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": _get(response, "id", "") or _get(response, "name", ""),
+                    "content": json.dumps(_plain(_get(response, "response", {}))),
+                }
+            )
+    messages: list[dict[str, Any]] = []
+    if content or calls:
+        only_text = all(p.get("type") == "text" for p in content)
+        message: dict[str, Any] = {
+            "role": chat_role,
+            "content": "".join(p["text"] for p in content) if only_text else content,
+        }
+        if calls:
+            message["tool_calls"] = calls
+        messages.append(message)
+    return messages + results

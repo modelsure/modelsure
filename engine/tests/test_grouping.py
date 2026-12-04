@@ -4,8 +4,17 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from modelsure.ingest.grouping import fingerprint, slugify, suggest_name, task_type
+from modelsure.config import Settings
+from modelsure.ingest import IngestService
+from modelsure.ingest.grouping import (
+    fingerprint,
+    prompt_fingerprint,
+    slugify,
+    suggest_name,
+    task_type,
+)
 from modelsure.ingest.record import RequestRecord
+from modelsure.store import DEFAULT_ORG, Store
 
 
 def record(system: str, user: str = "hi", **extra: object) -> RequestRecord:
@@ -54,3 +63,37 @@ def test_task_type_guess() -> None:
         task_type(record("x", response_tool_calls=[{"name": "f", "arguments": "{}"}]))
         == "agent-step"
     )
+
+
+def test_group_by_splits_a_workload_by_tag() -> None:
+    acme = record("You answer billing questions.", tags={"tenant_id": "acme"})
+    globex = record("You answer billing questions.", tags={"tenant_id": "globex"})
+    assert fingerprint(acme) == fingerprint(globex)
+    split = ("workload", "tags.tenant_id")
+    assert fingerprint(acme, split) != fingerprint(globex, split)
+    assert suggest_name(acme, fingerprint(acme, split)) == "answer-billing-questions-acme"
+
+
+def test_edge_fingerprint_matches_the_server_and_groups_metadata_only_calls() -> None:
+    full = record("You answer billing questions.")
+    counted_only = RequestRecord(
+        ts=full.ts,
+        model="m",
+        metadata_only=True,
+        fingerprint=prompt_fingerprint(full.system_prompt, []),
+    )
+    assert fingerprint(counted_only) == fingerprint(full)
+
+
+def test_workloads_group_by_setting_is_used_at_ingest(store: Store, settings: Settings) -> None:
+    configured = Settings.model_validate(
+        {**settings.model_dump(), "workloads": {"group_by": ["tags.tenant_id"]}}
+    )
+    service = IngestService(store, configured)
+    records = [
+        record("You answer billing questions.", tags={"tenant_id": tenant})
+        for tenant in ("acme", "globex", "acme")
+    ]
+    service.ingest(DEFAULT_ORG, "file", "t.jsonl", records, share_gate=False)
+    counts = {w["id"]: w["request_count"] for w in store.list_workloads(DEFAULT_ORG)}
+    assert counts == {"answer-billing-questions-acme": 2, "answer-billing-questions-globex": 1}

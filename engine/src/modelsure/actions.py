@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from modelsure.config import Settings
+from modelsure.config import ConfigError, EndpointSettings, Settings
 from modelsure.providers import PriceCatalogue
 from modelsure.store import Row, Store
 from modelsure.worker.queue import JobQueue
@@ -40,46 +40,91 @@ def add_contender(
     temperature: float | None = None,
     max_output_tokens: int | None = None,
 ) -> Row:
-    """Register a model to compare. Prices come from the catalogue unless given."""
-    settings.endpoint(endpoint)
-    info = catalogue.lookup(model_id)
-    explicit = input_price_per_m is not None and output_price_per_m is not None
-    if not explicit and not info.priced:
-        raise ActionError(
-            f"No price is known for '{model_id}'. Pass --input-price and --output-price "
-            "(USD per million tokens) or add it under 'prices:' in modelsure.yaml."
-        )
+    """Register a model to compare, on ``endpoint`` or the endpoint that serves it.
+
+    A model without a known price can still be compared: quality is answered and the cost is
+    shown as unknown until a price is configured (see :func:`model_notes`).
+    """
+    if (input_price_per_m is None) != (output_price_per_m is None):
+        raise ActionError("Give both --input-price and --output-price, or neither.")
+    resolved = settings.endpoint_for(model_id, endpoint)
+    try:
+        default: EndpointSettings | None = settings.endpoint()
+    except ConfigError:
+        default = None
+    where: str | None = endpoint if endpoint and "://" in endpoint else resolved.name
+    if resolved is default:
+        where = None
+    info = catalogue.lookup(model_id, endpoint=resolved)
+    given = input_price_per_m is not None and output_price_per_m is not None
     options: dict[str, Any] = {}
     if temperature is not None:
         options["temperature"] = temperature
     if max_output_tokens is not None:
         options["max_output_tokens"] = max_output_tokens
+    if given:
+        options["prices_given"] = True
+        source = "illustrative"
+    elif not info.priced:
+        source = "unknown"
+    else:
+        source = "illustrative" if info.source in ("config", "self_hosting") else "verified"
     return store.upsert_contender(
         org_id,
         {
-            "id": contender_id_for(model_id, endpoint),
+            "id": contender_id_for(model_id, where),
             "role": "contender",
             "label": model_id,
             "model_id": model_id,
             "provider": provider or info.provider or "unknown",
-            "endpoint": endpoint or "default",
+            "endpoint": where or "default",
             "settings": options,
             "input_price_per_m": float(
-                (input_price_per_m or 0) if explicit else info.input_price_per_m or 0
+                (input_price_per_m if given else info.input_price_per_m) or 0.0
             ),
             "output_price_per_m": float(
-                (output_price_per_m or 0) if explicit else info.output_price_per_m or 0
+                (output_price_per_m if given else info.output_price_per_m) or 0.0
             ),
-            "price_source": "illustrative" if explicit or info.source == "config" else "verified",
+            "price_source": source,
         },
     )
 
 
-def request_discovery(store: Store, org_id: str) -> str:
-    return JobQueue(store).enqueue(org_id, "discover_workloads", {}, dedup_key=f"{org_id}:discover")
+def model_notes(
+    settings: Settings, catalogue: PriceCatalogue, model_id: str, endpoint: str | None = None
+) -> list[str]:
+    """Plain sentences about a model before it is tested: not in the feed, or no price yet."""
+    notes = []
+    resolution = catalogue.resolve(model_id)
+    if resolution is not None and resolution.model is None:
+        notes.append(
+            f"{resolution.problem()} It is tested under the name you gave; the endpoint must "
+            "know it by that name."
+        )
+    try:
+        resolved = settings.endpoint_for(model_id, endpoint)
+    except ConfigError:
+        return notes
+    info = catalogue.lookup(model_id, endpoint=resolved)
+    if not info.priced:
+        notes.append(f"Cost will show as unknown. {info.unpriced_hint(resolved.name)}")
+    return notes
 
 
-def request_benchmark(store: Store, org_id: str, workload_id: str, cases: int | None = None) -> str:
+def request_discovery(store: Store, org_id: str, *, owner: str | None = None) -> str:
+    return JobQueue(store).enqueue(
+        org_id, "discover_workloads", {}, dedup_key=f"{org_id}:discover", owner=owner
+    )
+
+
+def request_benchmark(
+    store: Store,
+    org_id: str,
+    workload_id: str,
+    cases: int | None = None,
+    *,
+    owner: str | None = None,
+) -> str:
     if store.get_workload(org_id, workload_id) is None:
         raise ActionError(
             f"No workload called '{workload_id}'. Run 'modelsure workloads' to see the list."
@@ -88,7 +133,11 @@ def request_benchmark(store: Store, org_id: str, workload_id: str, cases: int | 
     if cases:
         payload["cases"] = cases
     return JobQueue(store).enqueue(
-        org_id, "freeze_benchmark", payload, dedup_key=f"{org_id}:freeze:{workload_id}"
+        org_id,
+        "freeze_benchmark",
+        payload,
+        dedup_key=f"{org_id}:freeze:{workload_id}",
+        owner=owner,
     )
 
 
@@ -120,6 +169,7 @@ def request_run(
     trigger: str = "manual",
     engine: str = "baseline",
     engine_version: str = "",
+    owner: str | None = None,
 ) -> tuple[str, str]:
     """Create a run and queue it. Returns ``(run_id, job_id)``."""
     if store.get_contender(org_id, contender_id) is None:
@@ -137,5 +187,7 @@ def request_run(
         payload["early_stop"] = early_stop
     if max_cases:
         payload["max_cases"] = max_cases
-    job_id = JobQueue(store).enqueue(org_id, "run", payload, dedup_key=f"{org_id}:run:{run_id}")
+    job_id = JobQueue(store).enqueue(
+        org_id, "run", payload, dedup_key=f"{org_id}:run:{run_id}", owner=owner
+    )
     return run_id, job_id

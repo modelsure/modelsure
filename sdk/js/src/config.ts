@@ -1,6 +1,6 @@
 /** Options for `init()`, read from arguments first and the environment second. */
 
-import type { Scrubber } from "./scrub.js";
+import { rulesFor, type Rule, type Scrubber } from "./scrub.js";
 
 export const DEFAULT_ENDPOINT = "http://localhost:4318";
 export const DEFAULT_SAMPLE = 0.05;
@@ -43,9 +43,14 @@ export interface InitOptions {
   maxBodyBytes?: number;
   /** Mask secrets and personal data (default `true`). A function, or several, adds your own masking. */
   scrub?: boolean | Scrubber | readonly Scrubber[];
+  /**
+   * What to mask besides secrets, which are always masked: any of `payment`, `government_ids`,
+   * `contact` and `network`. Default: all but `network`.
+   */
+  scrubCategories?: readonly string[];
   /** `false` makes `init()` do nothing, for tests and local runs. */
   enabled?: boolean;
-  /** Patch the installed OpenAI and Anthropic client classes (Node, unbundled). Default `true`. */
+  /** Patch the installed OpenAI, Anthropic and Google Gen AI client classes (Node, unbundled). Default `true`. */
   instrumentClients?: boolean;
   /** Queue, batch and retry limits. */
   transport?: TransportOptions;
@@ -63,6 +68,7 @@ export interface Settings {
   maxBodyBytes: number;
   scrub: boolean;
   scrubbers: readonly Scrubber[];
+  scrubRules: readonly Rule[];
 }
 
 // The app's Connect screen and older docs show the OTLP traces URL and `MODELSURE_INGEST_KEY`.
@@ -115,6 +121,12 @@ export function resolve(options: InitOptions): Settings {
   }
   const endpoint = baseEndpoint(raw);
   const scrub = options.scrub ?? true;
+  let scrubRules: readonly Rule[];
+  try {
+    scrubRules = rulesFor(options.scrubCategories);
+  } catch (error) {
+    throw new Error(`modelsure init({ scrubCategories }): ${(error as Error).message}`);
+  }
   return {
     endpoint,
     apiKey: options.apiKey ?? KEY_VARIABLES.map(env).find(Boolean),
@@ -127,5 +139,6 @@ export function resolve(options: InitOptions): Settings {
     maxBodyBytes,
     scrub: scrub !== false,
     scrubbers: typeof scrub === "function" ? [scrub] : Array.isArray(scrub) ? scrub : [],
+    scrubRules,
   };
 }

@@ -3,6 +3,7 @@
 Stopping is graceful. On SIGTERM or SIGINT the worker stops claiming, gives running jobs
 ``shutdown_grace_s`` to finish, then hands any still running back to the queue so another worker
 picks them up from the start. Nothing is half-written: handlers commit their results in one go.
+The default grace (8 s) fits inside the 10 s a container platform such as Cloud Run allows.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from modelsure.config import Settings
 from modelsure.eval import Engine, load_engine
 from modelsure.providers import PriceCatalogue
 from modelsure.store import Store
+from modelsure.store.ids import utcnow
 from modelsure.worker.jobs import HANDLERS, JobContext, JobError
 from modelsure.worker.queue import Job, JobQueue
 
@@ -40,13 +42,13 @@ class Worker:
     concurrency: int | None = None
     worker_id: str = field(default_factory=lambda: f"{socket.gethostname()}:{os.getpid()}")
     client_options: dict[str, Any] = field(default_factory=dict)
+    #: Run only the jobs this owner queued (a command-line process), not the shared queue.
+    owner: str | None = None
 
     def __post_init__(self) -> None:
         self.queue = JobQueue(self.store)
         self.engine = self.engine or load_engine(self.settings.engine)
-        self.catalogue = self.catalogue or PriceCatalogue(
-            self.settings.prices, data_dir=self.settings.data_dir
-        )
+        self.catalogue = self.catalogue or PriceCatalogue.for_settings(self.settings)
         self._slots = self.concurrency or self.settings.worker.concurrency
 
     def _context(self, job: Job) -> JobContext:
@@ -76,7 +78,13 @@ class Worker:
             log.warning("job %s (%s) %s: %s", job.id, job.kind, state, error)
             return state
         except asyncio.CancelledError:
+            # Stopped mid-way (shutdown grace over): hand the job back so the next worker starts
+            # it again from the beginning. A run's results are written in one go at the end, so
+            # nothing half-done is left behind; only its state is put back.
             self.queue.release(job, self.worker_id)
+            if job.kind == "run" and job.payload.get("run_id"):
+                with contextlib.suppress(Exception):
+                    self.store.update_run(job.org_id, job.payload["run_id"], state="queued")
             raise
         except Exception as error:
             log.exception("job %s (%s) crashed", job.id, job.kind)
@@ -97,17 +105,29 @@ class Worker:
             await asyncio.to_thread(self.queue.heartbeat, job.id, self.worker_id)
 
     async def run_until_idle(self) -> int:
-        """Run jobs until none are due. Returns how many ran. Used by the CLI and tests."""
+        """Run jobs until none are due. Returns how many ran. Used by the CLI and tests.
+
+        With an ``owner``, a job of that owner waiting to be retried is waited for, so the command
+        that queued it sees it through to the end.
+        """
         ran = 0
         while True:
             jobs = []
             for _ in range(self._slots):
-                job = await asyncio.to_thread(self.queue.claim, self.worker_id)
+                job = await asyncio.to_thread(self.queue.claim, self.worker_id, owner=self.owner)
                 if job is None:
                     break
                 jobs.append(job)
             if not jobs:
-                return ran
+                if self.owner is None:
+                    return ran
+                waiting = await asyncio.to_thread(self.queue.queued_for, self.owner)
+                if not waiting:
+                    return ran
+                due = min(row["run_after"] for row in waiting)
+                delay = (due - utcnow()).total_seconds()
+                await asyncio.sleep(min(max(delay, 0.05), 60.0))
+                continue
             await asyncio.gather(*(self.execute(job) for job in jobs))
             ran += len(jobs)
 

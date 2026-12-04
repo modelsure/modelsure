@@ -2,11 +2,16 @@
 
 ``{"requests": [{id?, ts, workload?, tags{}, model, provider?, messages[], tools?[],
 response{content, tool_calls?}, usage{input_tokens, output_tokens, cached_tokens?},
-latency{first_token_ms?, total_ms}, streaming?, metadata_only?}]}``
+latency{first_token_ms?, total_ms}, streaming?, metadata_only?, fingerprint?, edge_sampled?}]}``
 
 ``usage.input_tokens`` already includes ``cached_tokens``. Timestamps are ISO 8601 ending in ``Z``
 or an offset. A metadata-only record's ``response`` is ``{}`` or ``{"tool_calls": [{"name"}]}``.
 Tags such as ``modelsure.body`` and ``modelsure.stream`` are kept like any other tag.
+
+The SDKs add two fields. ``fingerprint`` (16 hex digits) is the workload fingerprint computed at
+the edge from the system prompt and tool names, so metadata-only calls group with their workload.
+``edge_sampled: true`` says the SDK already chose which bodies to send, so the server does not
+sample them a second time.
 """
 
 from __future__ import annotations
@@ -66,6 +71,8 @@ def parse_native_item(item: Any) -> RequestRecord:
         workload=item.get("workload") or None,
         tags={str(k): str(v) for k, v in tags.items()},
         metadata_only=metadata_only,
+        fingerprint=str(item["fingerprint"]).lower() if item.get("fingerprint") else None,
+        edge_sampled=bool(item.get("edge_sampled")),
     )
 
 

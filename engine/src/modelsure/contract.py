@@ -84,9 +84,12 @@ def contender_to_contract(row: Row) -> dict[str, Any]:
         "endpoint": row["endpoint"],
         "settings": settings,
         "prompt_version": "recorded",
-        "input_price_per_m": row["input_price_per_m"],
-        "output_price_per_m": row["output_price_per_m"],
-        "price_source": row["price_source"],
+        "input_price_per_m": row["input_price_per_m"] or 0.0,
+        "output_price_per_m": row["output_price_per_m"] or 0.0,
+        # An unpriced model has 0 prices marked illustrative and `price_known: false`; its runs
+        # never rank as cheaper (see api.results.Results.unpriced).
+        "price_source": "illustrative" if row["price_source"] == "unknown" else row["price_source"],
+        "price_known": row["price_source"] != "unknown" and row["input_price_per_m"] is not None,
     }
 
 
@@ -182,6 +185,7 @@ def run_to_contract(row: Row) -> dict[str, Any]:
         "latency_ms": {"p50": latency["total_p50_ms"], "p95": latency["total_p95_ms"]},
         "cost_per_case_usd": result["cost_per_case_usd"],
         "cost_delta_pct": result["cost_delta_pct"],
+        "price_known": result["cost_delta_pct"] is not None,
         "run_cost_usd": result["run_cost_usd"],
         "cached": False,
         "cache_hits": 0,

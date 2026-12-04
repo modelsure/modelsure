@@ -1,4 +1,5 @@
-"""Capture calls made with the OpenAI and Anthropic Python clients, with or without OpenTelemetry.
+"""Capture calls made with the OpenAI, Anthropic and Google Gen AI Python clients, and boto3's
+Bedrock `converse`, with or without OpenTelemetry.
 
 `instrument()` patches the client classes once, so every client the app creates is covered;
 `modelsure.init()` calls it. `wrap(client)` does the same for one client object, for apps that
@@ -18,12 +19,22 @@ import importlib
 import importlib.util
 import inspect
 import logging
+import sys
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any, TypeVar
 
 from . import runtime
-from .adapters import Accumulator, Adapter, AnthropicMessages, OpenAIChat, OpenAIResponses, Request
+from .adapters import (
+    Accumulator,
+    Adapter,
+    AnthropicMessages,
+    GoogleGenAI,
+    OpenAIChat,
+    OpenAIResponses,
+    Request,
+)
+from .bedrock import instrument_bedrock, uninstrument_bedrock
 from .record import TAG_STREAM, Call
 
 log = logging.getLogger("modelsure")
@@ -36,7 +47,8 @@ _inside: contextvars.ContextVar[bool] = contextvars.ContextVar("modelsure_inside
 
 _ORIGINAL = "__modelsure_original__"
 
-# (module, class, method, adapter, kind). `kind` is "call" for create(), "manager" for stream().
+# (module, class, method, adapter, kind). `kind` is "call" for create(), "stream" for a method that
+# always streams, "manager" for Anthropic's stream() context manager.
 _CLASS_TARGETS: tuple[tuple[str, str, str, Callable[[], Adapter], str], ...] = (
     ("openai.resources.chat.completions", "Completions", "create", OpenAIChat, "call"),
     ("openai.resources.chat.completions", "AsyncCompletions", "create", OpenAIChat, "call"),
@@ -46,6 +58,10 @@ _CLASS_TARGETS: tuple[tuple[str, str, str, Callable[[], Adapter], str], ...] = (
     ("anthropic.resources.messages", "AsyncMessages", "create", AnthropicMessages, "call"),
     ("anthropic.resources.messages", "Messages", "stream", AnthropicMessages, "manager"),
     ("anthropic.resources.messages", "AsyncMessages", "stream", AnthropicMessages, "manager"),
+    ("google.genai.models", "Models", "generate_content", GoogleGenAI, "call"),
+    ("google.genai.models", "Models", "generate_content_stream", GoogleGenAI, "stream"),
+    ("google.genai.models", "AsyncModels", "generate_content", GoogleGenAI, "call"),
+    ("google.genai.models", "AsyncModels", "generate_content_stream", GoogleGenAI, "stream"),
 )
 
 # For wrap(client): (client package, attribute path, method, adapter, kind).
@@ -54,6 +70,8 @@ _CLIENT_TARGETS: tuple[tuple[str, tuple[str, ...], str, Callable[[], Adapter], s
     ("openai", ("responses",), "create", OpenAIResponses, "call"),
     ("anthropic", ("messages",), "create", AnthropicMessages, "call"),
     ("anthropic", ("messages",), "stream", AnthropicMessages, "manager"),
+    ("google", ("models",), "generate_content", GoogleGenAI, "call"),
+    ("google", ("models",), "generate_content_stream", GoogleGenAI, "stream"),
 )
 
 #: Providers whose client classes are patched. The span processor skips their spans.
@@ -61,10 +79,10 @@ patched_providers: set[str] = set()
 
 
 def instrument() -> list[str]:
-    """Patch the installed OpenAI and Anthropic client classes. Returns what was patched."""
+    """Patch the installed client classes. Returns what was patched."""
     done: list[str] = []
     for module_name, class_name, method, make_adapter, kind in _CLASS_TARGETS:
-        if importlib.util.find_spec(module_name.split(".")[0]) is None:
+        if not _installed(module_name):
             continue
         try:
             cls = getattr(importlib.import_module(module_name), class_name)
@@ -78,7 +96,17 @@ def instrument() -> list[str]:
         setattr(cls, method, _wrapper(original, adapter, kind))
         patched_providers.add(adapter.provider)
         done.append(f"{class_name}.{method}")
+    if instrument_bedrock():
+        patched_providers.add("bedrock")
+        done.append("bedrock-runtime.converse")
     return done
+
+
+def _installed(module_name: str) -> bool:
+    try:
+        return importlib.util.find_spec(module_name) is not None
+    except ImportError:
+        return False  # A parent package (`google`) is installed but this module is not.
 
 
 def uninstrument() -> None:
@@ -91,11 +119,14 @@ def uninstrument() -> None:
         current = cls.__dict__.get(method)
         if current is not None and hasattr(current, _ORIGINAL):
             setattr(cls, method, getattr(current, _ORIGINAL))
+    uninstrument_bedrock()
     patched_providers.clear()
 
 
 def wrap(client: T, *, workload: str | None = None) -> T:
-    """Capture every call made through this OpenAI or Anthropic client. Returns the same client.
+    """Capture every call made through this OpenAI, Anthropic or Google Gen AI client.
+
+    Returns the same client.
 
     `workload` names calls through this client that do not name their own.
 
@@ -103,7 +134,8 @@ def wrap(client: T, *, workload: str | None = None) -> T:
     client = modelsure.sdk.wrap(OpenAI(), workload="support-triage")
     ```
     """
-    package = type(client).__module__.split(".")[0]
+    module = type(client).__module__
+    package = "google" if module.startswith("google.genai") else module.split(".")[0]
     wrapped = False
     for target_package, path, method, make_adapter, kind in _CLIENT_TARGETS:
         if package != target_package:
@@ -120,7 +152,8 @@ def wrap(client: T, *, workload: str | None = None) -> T:
         wrapped = True
     if not wrapped:
         log.warning(
-            "modelsure.sdk.wrap(): %s is not an OpenAI or Anthropic client; left as it is.",
+            "modelsure.sdk.wrap(): %s is not an OpenAI, Anthropic or Google Gen AI client; "
+            "left as it is.",
             type(client),
         )
     return client
@@ -147,9 +180,11 @@ def _wrapper(
     else:
         # Async client methods are plain functions that return a coroutine, so tell them apart by
         # what they return rather than by how they are declared.
+        streaming = kind == "stream"
+
         @functools.wraps(original)
         def call(*args: Any, **kwargs: Any) -> Any:
-            pending = _Pending.begin(adapter, kwargs, workload=workload)
+            pending = _Pending.begin(adapter, kwargs, streaming=streaming, workload=workload)
             if pending is None:
                 return original(*args, **kwargs)
             token = _inside.set(True)
@@ -244,7 +279,21 @@ class _Pending:
             system=req.system,
             content=content,
             explicit_workload=req.workload,
+            framework_workload=enclosing_span_workload(),
         )
+
+
+def enclosing_span_workload() -> str | None:
+    """Tell the span processor a client recorded a call here; get the workload spans name."""
+    otel = sys.modules.get("modelsure.sdk.otel")
+    if otel is None:
+        return None
+    try:
+        name: str | None = otel.claim_current_span()
+    except Exception:
+        log.debug("modelsure: could not read the current span", exc_info=True)
+        return None
+    return name
 
 
 class _Tracker:

@@ -10,8 +10,12 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Sequence
 
 from modelsure.ingest.record import RequestRecord
+
+DEFAULT_GROUP_BY: tuple[str, ...] = ("workload",)
+"""Group by the sender's workload name, else by the fingerprint of system prompt and tools."""
 
 _STOP_WORDS = {
     "a", "an", "and", "are", "as", "assistant", "be", "for", "from", "helpful", "i", "in", "is",
@@ -19,8 +23,12 @@ _STOP_WORDS = {
     "always", "must", "should", "please", "reply", "respond", "only", "very",
 }  # fmt: skip
 
-_DIGITS = re.compile(r"\d+")
-_SPACE = re.compile(r"\s+")
+# ASCII classes on purpose: the SDKs compute the same fingerprint in Python and JavaScript, and
+# the two languages disagree about which non-ASCII characters are digits or spaces.
+_DIGITS = re.compile(r"[0-9]+")
+_SPACE = re.compile(r"[ \t\n\r\f\v]+")
+_EDGE_FINGERPRINT = re.compile(r"^[0-9a-f]{16}$")
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
 def explicit_workload(record: RequestRecord) -> str | None:
@@ -31,20 +39,59 @@ def explicit_workload(record: RequestRecord) -> str | None:
     return None
 
 
-def fingerprint(record: RequestRecord) -> str:
-    """A stable key for the record's workload.
+def prompt_fingerprint(system_prompt: str, tool_names: Sequence[str]) -> str:
+    """16 hex digits that identify a job by its system prompt and the tools on offer.
 
-    Named workloads key on their name (``name:<slug>``). Otherwise the key hashes the system
-    prompt, with digits and whitespace normalised so a timestamp in the prompt does not split a
-    workload, plus the sorted tool names.
+    ASCII digits, whitespace and case are normalised so a timestamp in the prompt does not split
+    a workload. The SDKs compute exactly this at the edge (``sdk/test-vectors/fingerprint.json``),
+    so a call sent without its text still joins the workload its sampled siblings define.
     """
+    prompt = _SPACE.sub(" ", _DIGITS.sub("0", system_prompt)).strip(" ").translate(_ASCII_LOWER)
+    tools = ",".join(sorted(tool_names))
+    return hashlib.sha256(f"{prompt}\x1f{tools}".encode()).hexdigest()[:16]
+
+
+def base_key(record: RequestRecord) -> str:
+    """``name:<slug>`` for a named workload, else ``auto:<fingerprint>``."""
     named = explicit_workload(record)
     if named:
         return f"name:{slugify(named)}"
-    prompt = _SPACE.sub(" ", _DIGITS.sub("0", record.system_prompt)).strip().lower()
-    tools = ",".join(sorted(t["name"] for t in record.tools or []))
-    digest = hashlib.sha256(f"{prompt}\x1f{tools}".encode()).hexdigest()[:16]
-    return f"auto:{digest}"
+    if record.fingerprint and _EDGE_FINGERPRINT.match(record.fingerprint):
+        return f"auto:{record.fingerprint}"
+    return "auto:" + prompt_fingerprint(
+        record.system_prompt, [t["name"] for t in record.tools or []]
+    )
+
+
+def group_value(record: RequestRecord, field: str) -> str | None:
+    """One ``group_by`` field's value for a record: ``model``, ``provider`` or ``tags.<name>``."""
+    if field == "model":
+        return record.model
+    if field == "provider":
+        return record.provider
+    for prefix in ("tags.", "tag:"):
+        if field.startswith(prefix):
+            return record.tags.get(field.removeprefix(prefix))
+    return None
+
+
+def fingerprint(record: RequestRecord, group_by: Sequence[str] = DEFAULT_GROUP_BY) -> str:
+    """A stable key for the record's workload.
+
+    The base is the sender's name (``name:<slug>``) or, failing that, a hash of the system prompt
+    and the sorted tool names (``auto:<16 hex>``). ``group_by`` can split it further: each field
+    other than ``"workload"`` (``"model"``, ``"provider"``, ``"tags.tenant_id"``) that has a value
+    is appended, so ``("workload", "tags.tenant_id")`` gives one workload per job and tenant.
+    This is the hook behind the ``workloads.group_by`` setting.
+    """
+    key = base_key(record)
+    for field in group_by:
+        if field == "workload":
+            continue
+        value = group_value(record, field)
+        if value:
+            key += f"|{field}={slugify(value)}"
+    return key
 
 
 def slugify(text: str, max_words: int = 6) -> str:
@@ -54,7 +101,16 @@ def slugify(text: str, max_words: int = 6) -> str:
 
 
 def suggest_name(record: RequestRecord, key: str) -> str:
-    """A readable workload id: the sender's name, else the gist of the system prompt."""
+    """A readable workload id: the sender's name, else the gist of the system prompt.
+
+    Fields that ``group_by`` added to ``key`` are added to the name too (``support-acme``).
+    """
+    base = _base_name(record, key.split("|", 1)[0])
+    extras = [part.split("=", 1)[1] for part in key.split("|")[1:] if "=" in part]
+    return "-".join([base, *extras])
+
+
+def _base_name(record: RequestRecord, key: str) -> str:
     named = explicit_workload(record)
     if named:
         return slugify(named)

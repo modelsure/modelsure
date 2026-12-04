@@ -11,7 +11,6 @@ already counts this way; Anthropic's separate cache counts are added in by the a
 
 from __future__ import annotations
 
-import hashlib
 import json
 import uuid
 from collections.abc import Sequence
@@ -19,7 +18,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from .scrub import Scrubber, scrub_value
+from modelsure.ingest.grouping import prompt_fingerprint
+from modelsure.ingest.record import text_of
+
+from .scrub import Rule, Scrubber, scrub_value
 
 #: Tag set on a request whose body was over `max_body_bytes` and so was sent as metadata only.
 TAG_BODY_TOO_LARGE = "modelsure.body"
@@ -47,23 +49,41 @@ class Call:
     messages: list[Any] | None = None
     content: str | None = None
     keep_body: bool = False
+    fingerprint: str | None = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
-def workload_key(explicit: str | None, system: Any, tools: Any) -> str:
-    """The key the sampler counts against: the workload name, or a fingerprint of prompt and tools.
+def system_text(*parts: Any) -> str:
+    """The system prompt as the server reads it: each part's text, joined by a blank line.
 
-    ModelSure groups untagged calls by system prompt and tools; the sampler approximates that so the
-    daily cap applies per workload even when the app names none.
+    Parts may be strings, content-part lists or SDK objects; they flatten exactly as the server
+    flattens stored messages, so the edge fingerprint and the server's agree.
     """
-    if explicit:
-        return explicit
-    names = sorted(_tool_name(t) for t in tools or ())
-    text = system if isinstance(system, str) else json.dumps(jsonable(system), sort_keys=True)
-    digest = hashlib.blake2b(digest_size=8)
-    digest.update(text[:8192].encode(errors="replace"))
-    digest.update("\x00".join(names).encode())
-    return "fp:" + digest.hexdigest()
+    return "\n\n".join(text_of(jsonable(p)) for p in parts if p is not None)
+
+
+def tool_names(tools: Any) -> list[str]:
+    """Names of the tools on offer, in OpenAI, Anthropic or Gemini shape."""
+    names: list[str] = []
+    for tool in tools or ():
+        tool = jsonable(tool)
+        if isinstance(tool, dict) and isinstance(tool.get("function_declarations"), list):
+            names.extend(str(d.get("name", "")) for d in tool["function_declarations"])
+        elif isinstance(tool, dict) and isinstance(tool.get("functionDeclarations"), list):
+            names.extend(str(d.get("name", "")) for d in tool["functionDeclarations"])
+        elif isinstance(tool, dict) and isinstance(tool.get("toolSpec"), dict):
+            names.append(str(tool["toolSpec"].get("name", "")))
+        else:
+            names.append(_tool_name(tool))
+    return names
+
+
+def workload_fingerprint(system: str, tools: Any) -> str:
+    """The workload fingerprint, computed in the app so metadata-only calls group correctly.
+
+    Only the hash leaves the process, never the prompt.
+    """
+    return prompt_fingerprint(system, tool_names(tools))
 
 
 def _tool_name(tool: Any) -> str:
@@ -104,6 +124,7 @@ def to_wire(
     scrub: bool,
     scrubbers: Sequence[Scrubber],
     max_body_bytes: int,
+    rules: Sequence[Rule] | None = None,
 ) -> dict[str, Any]:
     """The request as ModelSure's native ingest format expects it."""
     out: dict[str, Any] = {
@@ -111,7 +132,10 @@ def to_wire(
         "ts": datetime.fromtimestamp(call.started_at, tz=UTC).isoformat(timespec="milliseconds"),
         "tags": dict(call.tags),
         "model": call.model,
+        "edge_sampled": True,
     }
+    if call.fingerprint:
+        out["fingerprint"] = call.fingerprint
     if call.workload:
         out["workload"] = call.workload
     if call.provider:
@@ -138,8 +162,8 @@ def to_wire(
         if call.tool_calls:
             response["tool_calls"] = call.tool_calls
         if scrub:
-            messages = scrub_value(messages, scrubbers)
-            response = scrub_value(response, scrubbers)
+            messages = scrub_value(messages, scrubbers, rules)
+            response = scrub_value(response, scrubbers, rules)
         size = len(json.dumps([messages, response], ensure_ascii=False).encode())
         if size <= max_body_bytes:
             out["messages"] = messages

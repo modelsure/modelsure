@@ -5,7 +5,7 @@ import type {
 } from '@fixtures/types';
 import {
   costPhrase, costWords, daysLeft, fmtBracket, fmtCount, fmtDate, fmtDollars, fmtInterval, fmtLevel, fmtSigned, listJoin,
-  moneyWords, rangeWords, sentence, verdictWord,
+  moneyWords, rangeWords, runCostPct, sentence, verdictWord,
 } from './format';
 
 export interface PlainInput { run: Run | null; bench: Bench; workload: Workload; model: Contender; current: Contender; asOf: ISODate;
@@ -180,7 +180,7 @@ export function plainResult(i: PlainInput): PlainText {
   const run = i.run;
   const numbers = numbersOf(i, run);
   const tag = i.tag ?? null;
-  const money = i.monthly ? moneyWords(i.monthly.now_usd - i.monthly.model_usd) : null;
+  const money = i.monthly ? moneyWords(i.monthly.model_usd == null ? null : i.monthly.now_usd - i.monthly.model_usd) : null;
 
   if (i.running) {
     const prog = `${fmtCount(i.running.done)} of ${fmtCount(i.running.total)} test cases`;
@@ -204,7 +204,7 @@ export function plainResult(i: PlainInput): PlainText {
 
   const v = run.verdict;
   const headline = headlineFor(v, run.ci_low);
-  const cost = costWords(run.cost_delta_pct);
+  const cost = costWords(runCostPct(run));
   const limits = limitsOf(i, run);
   let reason: string | null = null;
   let next: string | null = null;
@@ -225,7 +225,7 @@ export function plainResult(i: PlainInput): PlainText {
     line3 = limits.find((l) => !l.startsWith(STOPPED_EARLY_PREFIX)) ?? '';
   }
 
-  const parts = [headline, reason, next, sentence(costPhrase(run.cost_delta_pct))].filter((s): s is string => !!s).map(end);
+  const parts = [headline, reason, next, sentence(costPhrase(runCostPct(run)))].filter((s): s is string => !!s).map(end);
   if (v === 'switch') {
     const rule = failuresOf(run, i.bench).find((f) => f.kind === 'rule');
     if (rule) parts.push(`Watch for: ${failureSentence(rule, run.n).replace(/^Breaks/, 'breaks')}.`);
@@ -238,7 +238,7 @@ export function plainResult(i: PlainInput): PlainText {
 
   const flag = speedFlag(run, i.workload);
   if (flag) line3 = speedFlagShort(run, i.workload) ?? line3;
-  const why = [rateLimitSentence(run.quota_check), tokenCountSentence(run.token_ratio_vs_baseline, run.cost_delta_pct, i.model, i.current)]
+  const why = [rateLimitSentence(run.quota_check), tokenCountSentence(run.token_ratio_vs_baseline, runCostPct(run), i.model, i.current)]
     .filter((x): x is string => !!x);
   return { verdict: v, word: answerWord(v), tag, headline, reason, next, cost, money, limits, cell: [answerWord(v), headline, line3],
     summary: parts.join(' '), numbers, speed: run.latency ? speedWords(run.latency, i.workload) : null, flag, why };
@@ -246,8 +246,9 @@ export function plainResult(i: PlainInput): PlainText {
 
 // ---- Home (§6.3, §6.4)
 
-const savingOf = (s: WorkloadStatus) => (s.monthly_model_usd == null ? 0 : s.monthly_now_usd - s.monthly_model_usd);
-const aboutDollars = (usd: number) => `about ${fmtDollars(Math.abs(usd))}`;
+/** The named model's monthly saving; null when its cost is unknown (no price), which is never read as no saving. */
+const savingOf = (s: WorkloadStatus) => (s.monthly_model_usd == null ? null : s.monthly_now_usd - s.monthly_model_usd);
+const aboutDollars = (usd: number | null) => (usd == null ? 'an unknown amount' : `about ${fmtDollars(Math.abs(usd))}`);
 
 export function statusText(s: WorkloadStatus, names: (contenderId: string) => string): { headline: string; sentence: string; action: string } {
   const model = s.model_id ? names(s.model_id) : '';
@@ -274,10 +275,12 @@ export function statusText(s: WorkloadStatus, names: (contenderId: string) => st
       return { headline, sentence: parts.join(' '), action: reviewable ? 'Open review' : 'Compare models' };
     }
     case 'better_option': {
-      const pct = s.monthly_model_usd != null && s.monthly_now_usd > 0 ? (s.monthly_model_usd / s.monthly_now_usd - 1) * 100 : 0;
-      const parts = [`${model} is as good as your current model and ${costPhrase(pct)}.`];
+      const saving = savingOf(s);
+      const pct = s.monthly_model_usd != null && s.monthly_now_usd > 0 ? (s.monthly_model_usd / s.monthly_now_usd - 1) * 100 : null;
+      const parts = [pct == null ? `${model} is as good as your current model; its cost is unknown.` : `${model} is as good as your current model and ${costPhrase(pct)}.`];
       if (unsettled) parts.push(`${unsettled}, but can't tell yet.`);
-      return { headline: `Better option found: save ${aboutDollars(savingOf(s))} a month`, sentence: parts.join(' '), action: 'Record decision' };
+      return { headline: saving == null ? 'Better option found: cost unknown' : `Better option found: save ${aboutDollars(saving)} a month`,
+        sentence: parts.join(' '), action: 'Record decision' };
     }
     case 'needs_review':
       return { headline: 'Needs your review',
@@ -552,7 +555,7 @@ export function speedWords(lat: Lat, w: LimitW): string {
 }
 
 /** `42% cheaper · 310 ms faster`; just the cost words when speed was not measured. */
-export function costSpeed(costDeltaPct: number, lat: Lat | undefined, w: LimitW): string {
+export function costSpeed(costDeltaPct: number | null, lat: Lat | undefined, w: LimitW): string {
   return lat ? `${costWords(costDeltaPct)} · ${speedWords(lat, w)}` : costWords(costDeltaPct);
 }
 
@@ -616,11 +619,11 @@ export const NOTABLE_TOKEN_RATIO = 1.2;
  * The token count difference in one sentence, when the model uses notably more tokens on the same test cases:
  * "List price is 25% lower per million tokens, but this model uses 1.6× as many tokens on your traffic: net 20% pricier."
  */
-export function tokenCountSentence(ratio: number | undefined, costDeltaPct: number, model: Pick<Contender, 'input_price_per_m'>, current: Pick<Contender, 'input_price_per_m'>): string | null {
+export function tokenCountSentence(ratio: number | undefined, costDeltaPct: number | null, model: Pick<Contender, 'input_price_per_m'>, current: Pick<Contender, 'input_price_per_m'>): string | null {
   if (ratio == null || ratio < NOTABLE_TOKEN_RATIO) return null;
   const x = `${(Math.round(ratio * 10) / 10).toFixed(1)}×`;
   const list = current.input_price_per_m > 0 ? Math.round((model.input_price_per_m / current.input_price_per_m - 1) * 100) : 0;
-  if (list <= -2 && costDeltaPct > list) {
+  if (list <= -2 && costDeltaPct != null && costDeltaPct > list) {
     return `List price is ${Math.abs(list)}% lower per million tokens, but this model uses ${x} as many tokens on your traffic: net ${costWords(costDeltaPct)}.`;
   }
   return `This model uses ${x} as many tokens as your current model on the same test cases.`;

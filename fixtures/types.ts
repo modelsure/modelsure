@@ -102,6 +102,8 @@ export interface Workload {
   streaming?: boolean;                  // time to first word is measured only when true
   calibration_family?: string | null;   // CalibrationFamily.id
   baseline_latency?: { ttft_p95_ms: number | null; total_p95_ms: number };  // current model, slowest 5%
+  /** What the workload produces or takes in beyond text; absent means text. Only text is tested today. */
+  modality?: 'text' | 'image' | 'video' | 'audio' | 'mixed';
 }
 
 export interface Check {
@@ -170,6 +172,8 @@ export interface Contender {
   input_price_per_m: number;
   output_price_per_m: number;       // reasoning tokens are billed as output
   price_source: 'verified' | 'illustrative';
+  /** false when no price is known for this model: the prices above are 0 and the app shows "Cost unknown". Absent means known. */
+  price_known?: boolean;
 }
 
 /**
@@ -210,6 +214,8 @@ export interface Run {
   cost_per_case_usd: number;
   /** (contender tokens × contender prices) / (baseline tokens × baseline prices) − 1, × 100. */
   cost_delta_pct: number;
+  /** false when a price is missing, so cost_delta_pct is 0 only as a placeholder: show "Cost unknown", never rank it as cheaper. Absent means known. */
+  price_known?: boolean;
   run_cost_usd: number;             // contender calls + judge
   cached: boolean;                  // true when served entirely from the case cache
   cache_hits: number;

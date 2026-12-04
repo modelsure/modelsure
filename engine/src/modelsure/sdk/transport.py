@@ -5,6 +5,9 @@ bounded queue under a lock held for microseconds; when the queue is full the old
 because a recent call is worth more than an old one. A daemon thread drains the queue in batches,
 turns calls into JSON (scrubbing on the way), gzips each batch and posts it with retries and
 backoff. At exit, whatever is queued gets a short, bounded chance to go out.
+
+When calls are lost (nothing listening, a refused key, a full queue) the app is told once, with
+a WARNING that says what happened and how to fix it; `status()` keeps the latest such sentence.
 """
 
 from __future__ import annotations
@@ -41,8 +44,9 @@ class TransportOptions:
 
 
 class _Retryable(Exception):
-    def __init__(self, wait_s: float | None = None) -> None:
-        super().__init__()
+    def __init__(self, sentence: str, wait_s: float | None = None) -> None:
+        super().__init__(sentence)
+        self.sentence = sentence
         self.wait_s = wait_s
 
 
@@ -73,7 +77,8 @@ class Transport:
         self._thread: threading.Thread | None = None
         self.dropped = 0
         self.sent = 0
-        self._warned_auth = False
+        self.last_error: str | None = None
+        self._warned = False
 
     def submit(self, call: Call) -> None:
         """Queue one call. Never raises, never blocks on I/O."""
@@ -86,6 +91,11 @@ class Transport:
                 if len(self._queue) >= self.options.max_queue:
                     self._queue.popleft()
                     self.dropped += 1
+                    self._problem(
+                        f"modelsure: calls are dropped because the queue is full "
+                        f"({len(self._queue)} waiting for {self.url}). Check that ModelSure is "
+                        "reachable, or raise TransportOptions.max_queue."
+                    )
                 self._queue.append(call)
                 if len(self._queue) >= self.options.max_batch:
                     self._cond.notify()
@@ -93,6 +103,18 @@ class Transport:
                 self._start()
         except Exception:
             log.debug("modelsure: could not queue a request", exc_info=True)
+
+    @property
+    def queued(self) -> int:
+        """Calls waiting to be sent, including a batch on its way."""
+        return len(self._queue) + self._in_flight
+
+    def _problem(self, sentence: str) -> None:
+        """Remember why calls were lost; say so once per transport, at WARNING."""
+        self.last_error = sentence
+        if not self._warned:
+            self._warned = True
+            log.warning("%s", sentence)
 
     def flush(self, timeout_s: float = 5.0) -> bool:
         """Wait until everything queued so far is sent or given up on. True if all was sent."""
@@ -172,10 +194,12 @@ class Transport:
                 self._post_once(body)
                 self.sent += len(items)
                 return
-            except _Rejected:
+            except _Rejected as rejected:
+                self._problem(rejected.sentence)
                 break
             except _Retryable as retry:
                 if self._closed or attempt == self.options.max_attempts - 1:
+                    self._problem(retry.sentence)
                     break
                 wait = retry.wait_s
                 if wait is None:
@@ -201,24 +225,49 @@ class Transport:
                 response.read()
         except urllib.error.HTTPError as err:
             if err.code in (408, 425, 429) or err.code >= 500:
-                raise _Retryable(_retry_after(err.headers.get("Retry-After"))) from None
-            if err.code in (401, 403) and not self._warned_auth:
-                self._warned_auth = True
-                log.warning(
-                    "modelsure: %s refused the connection key (HTTP %d). Check MODELSURE_API_KEY; "
-                    "requests are dropped until it is fixed.",
-                    self.url,
-                    err.code,
-                )
-            else:
-                log.debug("modelsure: ingest answered HTTP %d; batch dropped", err.code)
-            raise _Rejected() from None
+                raise _Retryable(
+                    f"modelsure: {self.url} kept failing (HTTP {err.code}); calls were dropped "
+                    "after retrying. Check the ModelSure server's log.",
+                    _retry_after(err.headers.get("Retry-After")),
+                ) from None
+            raise _Rejected(self._refusal(err)) from None
+        except TimeoutError:
+            raise _Retryable(
+                f"modelsure: {self.url} did not answer within {self.options.timeout_s:g} seconds; "
+                "calls were dropped after retrying."
+            ) from None
         except OSError as err:
-            raise _Retryable() from err
+            raise _Retryable(
+                f"modelsure: nothing is listening at {self.url}. Start ModelSure with "
+                "'modelsure serve', or set MODELSURE_ENDPOINT to where it runs. Calls are dropped "
+                "until it is reachable."
+            ) from err
+
+    def _refusal(self, err: Any) -> str:
+        if err.code in (401, 403):
+            return (
+                f"modelsure: {self.url} refused the connection key (HTTP {err.code}). Set "
+                "MODELSURE_API_KEY to a key from 'modelsure keys create' (not needed on the "
+                "machine ModelSure runs on)."
+            )
+        if err.code == 413:
+            return (
+                f"modelsure: {self.url} refused a batch as too large (HTTP 413). Lower "
+                "TransportOptions.max_batch_bytes or max_body_bytes in modelsure.init()."
+            )
+        try:
+            detail = json.loads(err.read() or b"{}").get("error") or ""
+        except (ValueError, AttributeError, OSError):
+            detail = ""
+        return f"modelsure: {self.url} rejected a batch (HTTP {err.code}): {detail or err.reason}."
 
 
 class _Rejected(Exception):
     """The server refused a batch for good (bad key, bad request). Not retried."""
+
+    def __init__(self, sentence: str) -> None:
+        super().__init__(sentence)
+        self.sentence = sentence
 
 
 def _retry_after(value: str | None) -> float | None:

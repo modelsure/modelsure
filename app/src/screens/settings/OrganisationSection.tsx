@@ -11,9 +11,9 @@ import { Dialog } from '../../components/Dialog';
 import { ErrorLine } from '../../components/EmptyState';
 import { SkeletonRows } from '../../components/SkeletonRows';
 import { fmtDate } from '../../lib/format';
+import { regionLabel } from '../../cloud/config';
 import { RETENTION } from './plans';
 
-const REGION: Record<string, string> = { us: 'United States (us-east-1)', eu: 'European Union, Frankfurt (eu-central-1)', 'us-east-1': 'United States (us-east-1)', 'eu-central-1': 'European Union, Frankfurt (eu-central-1)' };
 const MODES: { id: string; name: string; line: string }[] = [
   { id: 'cloud', name: 'ModelSure Cloud', line: 'Hosted by ModelSure in the region above.' },
   { id: 'hybrid_vpc', name: 'In-VPC worker with the hosted app', line: 'A worker in your cloud keeps prompts and answers in your account; the hosted app stores only counts and results.' },
@@ -55,7 +55,7 @@ export function OrganisationSection() {
             <dt>Id</dt><dd className="mono">{org.id}</dd>
             <dt>Created</dt><dd className="mono">{created ? fmtDate(created) : 'Not recorded'}</dd>
             <dt>Your role</dt><dd>{org.role}</dd>
-            <dt>Where your data lives</dt><dd>{session.data?.deployment.region ? REGION[session.data.deployment.region] ?? session.data.deployment.region : 'Chosen when the organisation was created'}</dd>
+            <dt>Where your data lives</dt><dd>{session.data?.deployment.region ? regionLabel(session.data.deployment.region) : 'Chosen when the organisation was created'}</dd>
             <dt>How ModelSure runs</dt>
             <dd>
               {MODES.map((m) => {

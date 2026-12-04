@@ -64,6 +64,7 @@
 .example summary { cursor: pointer; color: var(--accent); font-size: var(--text-sm); white-space: nowrap; }
 .example[open] summary { margin-bottom: var(--space-2); }
 .message { margin: 0 0 var(--space-2); white-space: pre-wrap; font-size: var(--text-sm); line-height: var(--leading-sm); max-width: 560px; }
+.messageText { display: block; }
 .role { display: block; font-size: var(--text-xs); color: var(--fg-subtle); }
 .ignored td, .ignored th { color: var(--fg-subtle); }
 

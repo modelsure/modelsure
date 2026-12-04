@@ -60,13 +60,19 @@ def test_environment_only_with_env_and_never_secret_names(project: Path, feed: F
         "BEDROCK_MODEL_ID": "us.anthropic.claude-opus-4-1-20250805-v1:0",
         "MODELSURE_TOKEN": "o3",
         "APP_MODEL": "gpt-4o",
+        "AZURE_OPENAI_DEPLOYMENT_MODEL": "gpt-4.1-mini",
     }
     without = _found(project, feed, environ=environ)
     with_env = _found(project, feed, include_env=True, environ=environ)
     assert with_env - without == {
+        ("env:AZURE_OPENAI_DEPLOYMENT_MODEL", None, "gpt-4.1-mini", "environment"),
         ("env:BEDROCK_MODEL_ID", None, "us.anthropic.claude-opus-4-1-20250805-v1:0", "environment"),
         ("env:OPENAI_MODEL", None, "gpt-4o-2024-11-20", "environment"),
     }
+    hosts = {h.file: h.host for h in scan(project, feed, include_env=True, environ=environ).hits}
+    assert hosts["env:AZURE_OPENAI_DEPLOYMENT_MODEL"] == "azure"
+    assert hosts["env:BEDROCK_MODEL_ID"] == "bedrock"
+    assert hosts["env:OPENAI_MODEL"] is None
 
 
 @pytest.mark.parametrize(

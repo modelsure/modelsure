@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import datetime as dt
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import click
 
-from modelsure.audit.scanner import Hit, Scan
+from modelsure.audit.scanner import Hit, Scan, Unknown
 from modelsure.feed import Event, Feed
 
 SCHEMA = "modelsure.audit/v1"
@@ -21,32 +21,52 @@ _HOSTS = {
     "vertex": "Vertex AI",
     "vertex_preview": "Vertex AI preview",
 }
+NO_DATE = "no date yet"
 
 
 @dataclass(frozen=True, slots=True)
 class Finding:
-    """A model found in the repository, and one dated change that affects it."""
+    """A model found in the repository, and one change that affects it.
+
+    `on` is the day it happens; for a retirement announced without a date it is None, and so is
+    `days_left`.
+    """
 
     hit: Hit
     event: Event
-    days_left: int
+    days_left: int | None
+    on: dt.date | None = None
 
     @property
     def event_name(self) -> str:
-        """`retires`, `retired` (already gone) or `price_change`, as in the JSON output."""
+        """`retires`, `retired` (already gone), `retirement_announced` (no date yet) or
+        `price_change`, as in the JSON output.
+        """
         if self.event.kind == "price_change":
             return "price_change"
+        if self.days_left is None:
+            return "retirement_announced"
         return "retires" if self.days_left >= 0 else "retired"
 
     @property
     def what_happens(self) -> str:
         """Plain words for the table: `retires`, `retires on Vertex AI`, `price changes`."""
-        verb = {"price_change": "price changes", "retires": "retires", "retired": "retired"}
-        where = [h for h in self.event.where if h != "provider_api"]
+        verb = {
+            "price_change": "price changes",
+            "retires": "retires",
+            "retired": "retired",
+            "retirement_announced": "retirement announced",
+        }
+        shown = [self.hit.host] if self.hit.host in self.event.where else list(self.event.where)
+        where = [h for h in shown if h != "provider_api"]
         if not where:
             return verb[self.event_name]
-        hosts = [_HOSTS.get(h, h) for h in self.event.where]
+        hosts = [_HOSTS.get(h, h) for h in shown]
         return f"{verb[self.event_name]} on {' and '.join(hosts)}"
+
+    @property
+    def when(self) -> str:
+        return self.on.isoformat() if self.on else NO_DATE
 
     @property
     def replacements(self) -> list[str]:
@@ -62,17 +82,18 @@ class AuditReport:
     files_scanned: int
     feed: Feed
     today: dt.date
+    unknown: list[Unknown] = field(default_factory=list)
 
     def within(self, days: int) -> list[Finding]:
         """Findings that happen within `days` days, including anything already retired."""
-        return [f for f in self.findings if f.days_left <= days]
+        return [f for f in self.findings if f.days_left is not None and f.days_left <= days]
 
     @property
     def next_command(self) -> str | None:
         """The `migrate` command for the most urgent model, preferring one not yet retired."""
         if not self.findings:
             return None
-        ahead = [f for f in self.findings if f.days_left >= 0]
+        ahead = [f for f in self.findings if f.days_left is not None and f.days_left >= 0]
         first = (ahead or self.findings)[0]
         return f"uvx modelsure migrate --from {first.hit.written} --input {TRACES_HINT}"
 
@@ -87,33 +108,72 @@ class AuditReport:
                 {"model": h.written, "model_id": h.model.id, "file": h.file, "line": h.line}
                 for h in self.also_found
             ],
+            "not_in_feed": [
+                {
+                    "model": u.written,
+                    "file": u.file,
+                    "line": u.line,
+                    "did_you_mean": list(u.suggestions),
+                    "hint": u.hint,
+                }
+                for u in self.unknown
+            ],
             "next_command": self.next_command,
         }
 
 
 def build_report(scan: Scan, feed: Feed, today: dt.date | None = None) -> AuditReport:
-    """Pair each hit with the retirements and price changes that apply to the version it names.
+    """Pair each hit with the retirements and price changes that apply to the version it names,
+    on the host it runs on when that is known.
 
     Past price changes are already in effect and are left out; past retirements are kept, because
-    code that still names a retired model is the most urgent finding of all.
+    code that still names a retired model is the most urgent finding of all. A retirement that
+    was announced without a day yet is listed as such.
     """
     today = today or dt.date.today()
     findings: list[Finding] = []
+    seen: set[tuple[str, str, str, str]] = set()
     quiet: dict[str, Hit] = {}
     for hit in scan.hits:
         matched = False
-        for event in feed.events_for(hit.model.id):
-            days = (event.date - today).days
-            relevant = event.kind == "retired" or (event.kind == "price_change" and days >= 0)
-            if relevant and _applies_to(event, hit):
-                findings.append(Finding(hit, event, days))
-                matched = True
+        events = feed.events_for(hit.model.id, host=hit.host)
+        retired_on = {e.date for e in events if e.kind == "retired"}
+        for event in events:
+            finding = _finding(hit, event, today, retired_on)
+            if finding is None or not _applies_to(event, hit):
+                continue
+            matched = True
+            key = (hit.written, hit.file, finding.what_happens, finding.when)
+            if key not in seen:
+                seen.add(key)
+                findings.append(finding)
         if not matched:
             quiet.setdefault(hit.model.id, hit)
-    findings.sort(key=lambda f: (f.days_left < 0, abs(f.days_left), f.hit.file, f.hit.line or 0))
+    findings.sort(
+        key=lambda f: (
+            f.days_left is None,
+            f.days_left is not None and f.days_left < 0,
+            abs(f.days_left or 0),
+            f.hit.file,
+            f.hit.line or 0,
+        )
+    )
     affected = {f.hit.model.id for f in findings}
     also = sorted((h for k, h in quiet.items() if k not in affected), key=lambda h: h.written)
-    return AuditReport(findings, also, scan.files_scanned, feed, today)
+    return AuditReport(findings, also, scan.files_scanned, feed, today, list(scan.unknown))
+
+
+def _finding(hit: Hit, event: Event, today: dt.date, retired_on: set[dt.date]) -> Finding | None:
+    if event.kind == "retired":
+        return Finding(hit, event, (event.date - today).days, event.date)
+    if event.kind == "price_change" and event.date >= today:
+        return Finding(hit, event, (event.date - today).days, event.date)
+    if event.kind == "retirement_announced":
+        if event.retires_on is None:
+            return Finding(hit, event, None, None)
+        if event.retires_on not in retired_on:
+            return Finding(hit, event, (event.retires_on - today).days, event.retires_on)
+    return None
 
 
 def render(report: AuditReport, *, fail_within_days: int | None = None) -> str:
@@ -125,8 +185,8 @@ def render(report: AuditReport, *, fail_within_days: int | None = None) -> str:
                 f.hit.written,
                 f.hit.file if f.hit.line is None else f"{f.hit.file}:{f.hit.line}",
                 f.what_happens,
-                f.event.date.isoformat(),
-                str(f.days_left) if f.days_left >= 0 else "gone",
+                f.when,
+                _days(f.days_left),
                 ", ".join(f.replacements[:2]) or "-",
             )
             for f in report.findings
@@ -141,6 +201,16 @@ def render(report: AuditReport, *, fail_within_days: int | None = None) -> str:
     if report.also_found:
         names = ", ".join(dict.fromkeys(h.written for h in report.also_found))
         out.append(click.style(f"Also found, nothing scheduled: {names}", dim=True))
+        out.append("")
+
+    if report.unknown:
+        out.append("Not in the model feed, so not checked:")
+        for item in report.unknown:
+            where = item.file if item.line is None else f"{item.file}:{item.line}"
+            note = item.hint or (
+                f"did you mean {', '.join(item.suggestions)}?" if item.suggestions else ""
+            )
+            out.append(f"  {item.written}  ({where}){'  ' + note if note else ''}")
         out.append("")
 
     out.append(_summary(report))
@@ -175,8 +245,16 @@ def _row(cells: tuple[str, ...], widths: list[int], urgency: str | None = None) 
     return "  ".join(padded)
 
 
-def _colour(days_left: int) -> str | None:
+def _days(days_left: int | None) -> str:
+    if days_left is None:
+        return "-"
+    return str(days_left) if days_left >= 0 else "gone"
+
+
+def _colour(days_left: int | None) -> str | None:
     """Red within a month (or already gone), yellow within three months, plain after that."""
+    if days_left is None:
+        return "yellow"
     if days_left <= 30:
         return "red"
     return "yellow" if days_left <= 90 else None
@@ -220,9 +298,10 @@ def _finding_json(f: Finding, feed: Feed) -> dict[str, Any]:
         "file": f.hit.file,
         "line": f.hit.line,
         "event": f.event_name,
-        "on": event.date.isoformat(),
+        "on": f.on.isoformat() if f.on else None,
         "days_left": f.days_left,
         "where": list(event.where),
+        "host": f.hit.host,
         "replacements": f.replacements,
         "replacement_families": _families(f.replacements, feed),
         "price": price,

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import type { Deployment, Source } from '@fixtures/types';
 import type { DataSource } from '../../data/DataSource';
-import { useSession } from '../../data/context';
+import { useDataSource, useSession } from '../../data/context';
 import { useReloadable } from '../../data/hooks';
 import { Button } from '../../components/Button';
 import { CodeBlock } from '../../components/CodeBlock';
@@ -10,19 +10,19 @@ import { CopyButton } from '../../components/CopyButton';
 import { ErrorLine } from '../../components/EmptyState';
 import { SegmentedControl } from '../../components/SegmentedControl';
 import { Collapsible } from '../../components/case';
-import { fmtCount } from '../../lib/format';
+import { fmtCount, plural } from '../../lib/format';
 import { toConnect } from '../../lib/href';
 import { canEdit } from '../../lib/roles';
 import { useTitle } from '../../lib/useTitle';
 import {
-  LIVE_VIAS, SUB_QUESTION, asVia, codeRuns, connectStatus, defaultVia, fileSnippet, keyPlaceholder, liveSnippet, maskKey, newIngestKey,
+  FILE_SNIPPET, KEY_PLACEHOLDER, LIVE_VIAS, SUB_QUESTION, asVia, codeRuns, connectStatus, defaultVia, ingestBase, liveSnippet, maskKey,
   type ConnectStatus, type LiveVia, type SubChoice,
 } from './connectModel';
 import { WAYS_IN, wayInUrl } from './sourcesModel';
 import { SourcesHead } from './SourcesNav';
 import './sources.css';
 
-const NO_RECORDS_FIX = 'No requests yet. Check that the callback lists "otel" and the endpoint ends in /v1/traces.';
+const NO_RECORDS_FIX = 'No requests yet. Check the endpoint and the key in the snippet, and that the sender was restarted.';
 const WAIT_LIMIT_MS = 10 * 60_000;
 const POLL_MS = 10_000;
 
@@ -35,7 +35,7 @@ async function loadConnect(ds: DataSource): Promise<ConnectData> {
   return { asOf: overview.as_of, sources, bySource };
 }
 
-/** The key shown once, per data source session: leaving the page and coming back shows it masked. */
+/** The key shown once, per page load: leaving the page and coming back shows it masked. */
 let createdKey: { key: string; at: number; seen: boolean } | null = null;
 
 /** `/sources/connect?via=file|litellm|otel|sdk`: get the first requests in (spec §3.3), Traffic · Connect. */
@@ -63,9 +63,12 @@ export default function ConnectScreen() {
   const fileRef = useRef<HTMLElement>(null);
   useEffect(() => { if (asked === 'file') fileRef.current?.scrollIntoView({ block: 'nearest' }); }, [asked]);
 
-  const meta = deployment ? (deployment.mode === 'cloud'
-    ? <>ModelSure Cloud<span className="sep">·</span>endpoint <span className="mono">{deployment.ingest_url}</span><span className="sep">·</span>not in your request path</>
-    : <>Self-hosted {deployment.version}<span className="sep">·</span>OTLP receiver <span className="mono">{deployment.ingest_url}</span><span className="sep">·</span>not in your request path</>)
+  const meta = deployment ? (
+    <>
+      {deployment.mode === 'cloud' ? 'ModelSure Cloud' : `Self-hosted ${deployment.version}`}<span className="sep">·</span>
+      receives traffic on <span className="mono">{ingestBase(deployment.ingest_url)}</span><span className="sep">·</span>not in your request path
+    </>
+  )
     : 'Get the first requests in';
 
   return (
@@ -78,7 +81,7 @@ export default function ConnectScreen() {
           <section ref={fileRef} className={`connect-block${asked === 'file' ? ' is-asked' : ''}`} aria-labelledby="try-title">
             <h2 className="section-title" id="try-title">Try with a file</h2>
             <p className="connect-lede">A JSONL export. First results in about ten minutes.</p>
-            <FileBlock deployment={deployment} status={d ? connectStatus('file', d.sources, d.bySource, d.asOf) : null} error={res.status === 'error'} />
+            <FileBlock deployment={deployment} status={d ? connectStatus('file', d.sources, d.bySource, d.asOf) : null} error={res.status === 'error'} onImported={res.reload} />
           </section>
 
           <section className="connect-block" aria-labelledby="prod-title">
@@ -91,7 +94,7 @@ export default function ConnectScreen() {
         </div>
       )}
 
-      {deployment && <OtherWays mode={deployment.mode} />}
+      {deployment && deployment.mode !== 'cloud' && <OtherWays />}
     </div>
   );
 }
@@ -119,8 +122,11 @@ function StatusLine({ status, error, loading, waitedTooLong, file = false }: { s
 function LiveBlock({ via, deployment, editor, status, error, loading }: {
   via: LiveVia; deployment: Deployment; editor: boolean; status: ConnectStatus | null; error: boolean; loading: boolean;
 }) {
+  const ds = useDataSource();
   const cloud = deployment.mode === 'cloud';
+  const base = ingestBase(deployment.ingest_url);
   const [key, setKey] = useState(() => createdKey);
+  const [keyError, setKeyError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!key || status?.state !== 'waiting') return;
@@ -133,7 +139,13 @@ function LiveBlock({ via, deployment, editor, status, error, loading }: {
   const [sub, setSub] = useState<SubChoice>('no');
   const question = SUB_QUESTION[via];
   const snippet = liveSnippet(via, deployment, showKey, sub);
-  const create = () => { createdKey = { key: newIngestKey(), at: Date.now(), seen: false }; setKey({ ...createdKey }); };
+  const create = () => {
+    setKeyError(null);
+    ds.createIngestKey().then(
+      (k) => { createdKey = { key: k.key, at: Date.now(), seen: false }; setKey({ ...createdKey }); },
+      (e: unknown) => setKeyError(e instanceof Error ? e.message : String(e)),
+    );
+  };
   const waitedTooLong = !!key && status?.state === 'waiting' && now - key.at > WAIT_LIMIT_MS;
   const needsKey = cloud && !key;
 
@@ -142,26 +154,24 @@ function LiveBlock({ via, deployment, editor, status, error, loading }: {
       <dl className="connect-facts">
         <div>
           <dt>Endpoint</dt>
-          <dd><code className="connect-url">{deployment.ingest_url}</code><CopyButton text={deployment.ingest_url} /></dd>
+          <dd><code className="connect-url">{base}</code><CopyButton text={base} /></dd>
         </div>
         <div>
           <dt>Connection key</dt>
           <dd>
-            {cloud ? (
-              key ? (
-                showKey ? (
-                  <span className="connect-key">
-                    <code>{showKey}</code><CopyButton text={showKey} />
-                    <span className="note">Shown once. Put it in your secret store now; it is in the snippet below.</span>
-                  </span>
-                ) : <span><code>{maskKey(key.key)}</code> <span className="note">created; shown once. Create another to see a full key.</span></span>
-              ) : editor ? (
-                <span className="connect-key"><Button variant="primary" onClick={create}>Create connection key</Button><span className="note">The key is shown once.</span></span>
-              ) : <span className="note">An editor creates the connection key.</span>
-            ) : (
-              <span><code>MODELSURE_OTLP_TOKEN</code> <span className="note">set on the server; the same value goes in the header. Not needed on localhost.</span></span>
-            )}
-            {cloud && key && !showKey && editor && <Button size={28} variant="ghost" onClick={create}>Create another</Button>}
+            {key ? (
+              showKey ? (
+                <span className="connect-key">
+                  <code>{showKey}</code><CopyButton text={showKey} />
+                  <span className="note">Shown once. Put it in your secret store now; it is in the snippet below.</span>
+                </span>
+              ) : <span><code>{maskKey(key.key)}</code> <span className="note">created; shown once. Create another to see a full key.</span></span>
+            ) : editor ? (
+              <span className="connect-key"><Button variant={cloud ? 'primary' : 'secondary'} onClick={create}>Create connection key</Button><span className="note">The key is shown once.</span></span>
+            ) : <span className="note">An editor creates the connection key.</span>}
+            {key && !showKey && editor && <Button size={28} variant="ghost" onClick={create}>Create another</Button>}
+            {!cloud && !key && <span className="note">Not needed on the machine ModelSure runs on.</span>}
+            {keyError && <ErrorLine>{keyError}</ErrorLine>}
           </dd>
         </div>
       </dl>
@@ -178,7 +188,7 @@ function LiveBlock({ via, deployment, editor, status, error, loading }: {
         <div key="snippet" className="connect-snippet">
           <span>Set these in the {snippet.title}:</span>
           <CodeBlock title={snippet.title} code={snippet.code} />
-          {needsKey && <span className="note">The snippet has <code>{keyPlaceholder('cloud')}</code> until you create a key.</span>}
+          {needsKey && <span className="note">The snippet has <code>{KEY_PLACEHOLDER}</code> until you create a key.</span>}
         </div>,
         ...snippet.after.map((t) => <Ticks key={t} text={t} />),
       ]} />
@@ -198,31 +208,46 @@ function LiveBlock({ via, deployment, editor, status, error, loading }: {
   );
 }
 
-function FileBlock({ deployment, status, error }: { deployment: Deployment; status: ConnectStatus | null; error: boolean }) {
-  const snip = fileSnippet(deployment);
+function FileBlock({ deployment, status, error, onImported }: { deployment: Deployment; status: ConnectStatus | null; error: boolean; onImported: () => void }) {
+  const ds = useDataSource();
+  const cloud = deployment.mode === 'cloud';
+  const real = !!ds.capabilities().importFile;
   const [picked, setPicked] = useState<string | null>(null);
   const onFile = async (f: File | undefined) => {
     if (!f) return;
-    const text = await f.text();
-    const lines = text.split('\n').filter((l) => l.trim());
+    if (real) {
+      try {
+        const r = await ds.importTraffic(f);
+        setPicked(r.accepted
+          ? `Imported ${plural(r.accepted, 'request')} from ${r.file}.`
+          : `No requests could be read from ${r.file}. Check that each line is one request in JSON.`);
+        onImported();
+      } catch (e) {
+        setPicked(e instanceof Error ? e.message : String(e));
+      }
+      return;
+    }
+    const lines = (await f.text()).split('\n').filter((l) => l.trim());
     let ok = 0;
     for (const l of lines) { try { JSON.parse(l); ok++; } catch { /* counted as not JSON */ } }
     setPicked(ok === lines.length
-      ? `${f.name}: ${fmtCount(ok)} requests, each a JSON object. Import it with the command above; the upload needs a ModelSure Cloud org.`
+      ? `${f.name}: ${fmtCount(ok)} requests, each a JSON object. In the demo the file stays on your computer.`
       : `${f.name}: ${fmtCount(lines.length - ok)} of ${fmtCount(lines.length)} lines are not JSON. Export one JSON object per line.`);
   };
   return (
     <div className="connect-body">
       <Steps items={[
-        deployment.mode === 'cloud'
-          ? <>Log in once from a terminal: <code>modelsure login</code> opens the sign-in link for this org.</>
-          : <>Export your calls as JSONL: one OpenAI-format chat request and response per line.</>,
-        <div key="snippet" className="connect-snippet">
-          <span>Import it. Workloads are found from 100 requests, and the first benchmark is built from the file.</span>
-          <CodeBlock title={snip.title} code={snip.code} />
-        </div>,
+        <>Export your calls as JSONL: one request and its answer per line, as OpenAI, LiteLLM or ModelSure records.</>,
+        cloud ? (
+          <span key="upload">Upload it. Workloads are found from 100 requests, and the first benchmark is built from the file.</span>
+        ) : (
+          <div key="snippet" className="connect-snippet">
+            <span>Import it where ModelSure runs. Workloads are found from 100 requests, and the first benchmark is built from the file.</span>
+            <CodeBlock title={FILE_SNIPPET.title} code={FILE_SNIPPET.code} />
+          </div>
+        ),
       ]} />
-      {deployment.mode === 'cloud' && (
+      {(cloud || real) && (
         <div className="connect-upload">
           <label className="btn btn-secondary">
             Upload JSONL
@@ -237,14 +262,12 @@ function FileBlock({ deployment, status, error }: { deployment: Deployment; stat
   );
 }
 
-function OtherWays({ mode }: { mode: Deployment['mode'] }) {
-  const shown = new Set(['jsonl', 'litellm-otel', 'sdk']);
-  const ways = WAYS_IN.filter((w) => !shown.has(w.id));
+function OtherWays() {
   return (
     <section className="section connect-other" aria-label="Other ways in">
-      <Collapsible title="Other ways in" meta={<span>{ways.length} importers and log readers{mode === 'cloud' ? ', from a terminal after modelsure login' : ''}</span>}>
+      <Collapsible title="Other ways in" meta={<span>{WAYS_IN.length} more imports, from a terminal where ModelSure runs</span>}>
         <ul className="ways-list">
-          {ways.map((w) => (
+          {WAYS_IN.map((w) => (
             <li key={w.id}>
               <div className="ways-head">
                 <span className="ways-name">{w.name}</span>

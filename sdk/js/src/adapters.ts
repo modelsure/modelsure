@@ -6,6 +6,7 @@
  * are written against plain shapes, so neither client is imported here.
  */
 
+import { systemPrompt, textOf } from "./fingerprint.js";
 import type { Call, ToolCall } from "./record.js";
 
 type Obj = Record<string, unknown>;
@@ -13,7 +14,8 @@ type Obj = Record<string, unknown>;
 export interface Request {
   model: string;
   messages: unknown[];
-  system: unknown;
+  /** The system prompt as text, for the workload fingerprint. */
+  system: string;
   tools: unknown[] | undefined;
   workload: string | undefined;
   streaming: boolean;
@@ -56,11 +58,10 @@ export const openaiChat: Adapter = {
   provider: "openai",
   request(params) {
     const messages = arr(params.messages);
-    const system = messages.map(obj).find((m) => m.role === "system" || m.role === "developer")?.content;
     return {
       model: str(params.model) ?? "",
       messages,
-      system,
+      system: systemPrompt(messages),
       tools: Array.isArray(params.tools) ? params.tools : undefined,
       workload: workloadFromMetadata(params),
       streaming: params.stream === true,
@@ -132,7 +133,7 @@ export const openaiResponses: Adapter = {
     return {
       model: str(params.model) ?? "",
       messages,
-      system: instructions,
+      system: systemPrompt(messages),
       tools: Array.isArray(params.tools) ? params.tools : undefined,
       workload: workloadFromMetadata(params),
       streaming: params.stream === true,
@@ -200,7 +201,7 @@ export const anthropicMessages: Adapter = {
     return {
       model: str(params.model) ?? "",
       messages,
-      system,
+      system: systemPrompt(messages),
       tools: Array.isArray(params.tools) ? params.tools : undefined,
       workload: undefined,
       streaming: params.stream === true,
@@ -271,3 +272,165 @@ export const anthropicMessages: Adapter = {
     };
   },
 };
+
+const MEDIA_KINDS = new Set(["image", "audio", "video"]);
+
+/** A Gemini part as an object: the SDK accepts plain strings for text parts. */
+const geminiPart = (v: unknown): Obj => (typeof v === "string" ? { text: v } : obj(v));
+
+const isContent = (v: unknown): boolean => v !== null && typeof v === "object" && ("parts" in v || "role" in v);
+
+/** `contents` as the SDK accepts it (a string, a part, a Content, or a list of either) as Contents. */
+function geminiContents(contents: unknown): Obj[] {
+  if (contents === undefined || contents === null) return [];
+  const list = Array.isArray(contents) ? contents : [contents];
+  if (list.every(isContent)) return list.map(obj);
+  return [{ role: "user", parts: list }];
+}
+
+/** `config.systemInstruction` (a string, a part, a Content, or a list of parts) as text. */
+function geminiSystem(instruction: unknown): string {
+  if (instruction === undefined || instruction === null) return "";
+  if (typeof instruction === "string") return instruction;
+  let parts: unknown[] = [instruction];
+  if (Array.isArray(instruction)) parts = instruction;
+  else if (isContent(instruction)) parts = arr(obj(instruction).parts);
+  return textOf(parts.map(geminiPart));
+}
+
+/**
+ * One Gemini Content as chat messages: role `model` becomes `assistant`, function calls become tool
+ * calls, and each function response its own `tool` message. Media becomes a reference part that
+ * ModelSure stores by kind and hash, never by content.
+ */
+function geminiMessages(content: Obj): Obj[] {
+  const role = content.role === "model" ? "assistant" : "user";
+  const pieces: Obj[] = [];
+  const toolCalls: Obj[] = [];
+  const toolMessages: Obj[] = [];
+  for (const part of arr(content.parts).map(geminiPart)) {
+    if (typeof part.text === "string") {
+      if (part.thought !== true) pieces.push({ type: "text", text: part.text });
+    } else if (part.functionCall) {
+      const fc = obj(part.functionCall);
+      toolCalls.push({
+        id: str(fc.id) ?? "",
+        type: "function",
+        function: { name: str(fc.name) ?? "", arguments: JSON.stringify(fc.args ?? {}) },
+      });
+    } else if (part.functionResponse) {
+      const fr = obj(part.functionResponse);
+      toolMessages.push({
+        role: "tool",
+        tool_call_id: str(fr.id) ?? str(fr.name) ?? "",
+        content: JSON.stringify(fr.response ?? {}),
+      });
+    } else if (part.inlineData || part.fileData) {
+      const data = obj(part.inlineData ?? part.fileData);
+      const mime = str(data.mimeType) ?? "";
+      const top = mime.split("/")[0] ?? "";
+      const kind = MEDIA_KINDS.has(top) ? top : "file";
+      pieces.push(
+        part.inlineData
+          ? { type: kind, data: `data:${mime};base64,${str(data.data) ?? ""}` }
+          : { type: kind, url: str(data.fileUri) ?? "" },
+      );
+    }
+  }
+  if (!pieces.length && !toolCalls.length) return toolMessages;
+  const message: Obj = {
+    role,
+    content: pieces.every((p) => p.type === "text") ? pieces.map((p) => p.text).join("") : pieces,
+  };
+  if (toolCalls.length) message.tool_calls = toolCalls;
+  return [message, ...toolMessages];
+}
+
+function geminiUsage(call: Call, usage: unknown): void {
+  if (usage === null || typeof usage !== "object") return;
+  const u = obj(usage);
+  call.inputTokens = int(u.promptTokenCount);
+  call.cachedTokens = int(u.cachedContentTokenCount);
+  const answer = int(u.candidatesTokenCount);
+  const thoughts = int(u.thoughtsTokenCount);
+  // Thinking is billed as output, so it counts as output here, as it does for other providers.
+  if (answer !== undefined || thoughts !== undefined) call.outputTokens = (answer ?? 0) + (thoughts ?? 0);
+}
+
+/** The answer's text and function calls in one response or stream chunk. Thoughts are not the answer. */
+function geminiParts(response: Obj): { text: string[]; toolCalls: ToolCall[] } {
+  const text: string[] = [];
+  const toolCalls: ToolCall[] = [];
+  for (const part of arr(obj(obj(arr(response.candidates)[0]).content).parts).map(obj)) {
+    if (typeof part.text === "string" && part.thought !== true) text.push(part.text);
+    else if (part.functionCall) {
+      const fc = obj(part.functionCall);
+      toolCalls.push({ id: str(fc.id) ?? "", name: str(fc.name) ?? "", arguments: JSON.stringify(fc.args ?? {}) });
+    }
+  }
+  return { text, toolCalls };
+}
+
+function gemini(streaming: boolean): Adapter {
+  return {
+    provider: "google",
+    request(params) {
+      const config = obj(params.config);
+      const system = geminiSystem(config.systemInstruction);
+      const messages: unknown[] = geminiContents(params.contents).flatMap(geminiMessages);
+      if (system) messages.unshift({ role: "system", content: system });
+      const tools = arr(config.tools)
+        .flatMap((tool) => arr(obj(tool).functionDeclarations))
+        .map(obj)
+        .map((fn) => ({
+          name: str(fn.name) ?? "",
+          description: str(fn.description) ?? "",
+          parameters: fn.parametersJsonSchema ?? fn.parameters ?? { type: "object" },
+        }));
+      return {
+        model: str(params.model) ?? "",
+        messages,
+        system,
+        tools: tools.length ? tools : undefined,
+        workload: undefined,
+        streaming,
+      };
+    },
+    finish(call, result) {
+      const r = obj(result);
+      call.model = str(r.modelVersion) ?? call.model;
+      geminiUsage(call, r.usageMetadata);
+      const { text, toolCalls } = geminiParts(r);
+      call.toolCalls = toolCalls.length ? toolCalls : undefined;
+      return text.join("");
+    },
+    stream() {
+      let model: string | undefined;
+      let usage: unknown;
+      const text: string[] = [];
+      const toolCalls: ToolCall[] = [];
+      return {
+        feed(chunk) {
+          const c = obj(chunk);
+          model = str(c.modelVersion) ?? model;
+          if (c.usageMetadata) usage = c.usageMetadata;
+          const parts = geminiParts(c);
+          text.push(...parts.text);
+          toolCalls.push(...parts.toolCalls);
+          return parts.text.some(Boolean) || parts.toolCalls.length > 0;
+        },
+        finish(call) {
+          call.model = model ?? call.model;
+          geminiUsage(call, usage);
+          call.toolCalls = toolCalls.length ? toolCalls : undefined;
+          return text.join("");
+        },
+      };
+    },
+  };
+}
+
+/** Google Gen AI (`@google/genai`): `ai.models.generateContent`. */
+export const googleGenerate = gemini(false);
+/** Google Gen AI (`@google/genai`): `ai.models.generateContentStream`, which resolves to a chunk generator. */
+export const googleGenerateStream = gemini(true);

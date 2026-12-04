@@ -2,6 +2,7 @@
 // then one form or snippet. Continue unlocks at 100 requests, or once history is imported; a preview opens at 15.
 import { Fragment, useEffect, useId, useState, type FormEvent } from 'react';
 import { useDataSource, useSession } from '../../data/context';
+import { CLOUD_INGEST_URL } from '../../data/derive';
 import { FIRST_REQUESTS_NEEDED, requestsSoFar } from '../../data/onboarding';
 import { Button } from '../../components/Button';
 import { CodeBlock } from '../../components/CodeBlock';
@@ -38,7 +39,7 @@ export function ConnectStep({ o, reload, go }: StepProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const endpoint = session.data?.deployment.ingest_url ?? 'https://app.modelsure.dev/otlp/v1/traces';
+  const endpoint = session.data?.deployment.ingest_url ?? CLOUD_INGEST_URL;
   const n = requestsSoFar(o);
   const fileRead = o.connect.via === 'file' && n > 0;
   const ready = n >= FIRST_REQUESTS_NEEDED || fileRead;

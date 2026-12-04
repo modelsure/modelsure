@@ -145,5 +145,6 @@ export function verdictCounts(runs: Run[]): Record<Run['verdict'], number> {
 }
 
 export function priceText(c: Contender): string {
+  if (c.price_known === false) return 'price unknown';
   return `$${c.input_price_per_m.toFixed(2)} / $${c.output_price_per_m.toFixed(2)} per 1M`;
 }

@@ -12,8 +12,26 @@ The feed is built in the public model-feed repository and published at
 https://modelsure.dev/feed/v1/models.json with a detached Ed25519 signature.
 """
 
-from modelsure.feed.loader import FEED_URL, FeedError, load_bundled, load_feed
-from modelsure.feed.model import Event, Feed, FeedFormatError, Model, Price, PricePoint
+from modelsure.feed.loader import (
+    FEED_URL,
+    FeedError,
+    FeedImportError,
+    feed_status,
+    import_feed,
+    load_bundled,
+    load_feed,
+)
+from modelsure.feed.model import (
+    Event,
+    Feed,
+    FeedFormatError,
+    HostedPrice,
+    Model,
+    Price,
+    PricePoint,
+    Resolution,
+    host_slug,
+)
 
 __all__ = [
     "FEED_URL",
@@ -21,9 +39,15 @@ __all__ = [
     "Feed",
     "FeedError",
     "FeedFormatError",
+    "FeedImportError",
+    "HostedPrice",
     "Model",
     "Price",
     "PricePoint",
+    "Resolution",
+    "feed_status",
+    "host_slug",
+    "import_feed",
     "load_bundled",
     "load_feed",
 ]

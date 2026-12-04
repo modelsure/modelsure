@@ -47,6 +47,18 @@ class RunFailed(Exception):
     """The contender's endpoint failed on too many cases for the result to mean anything."""
 
 
+def client_for(clients: ClientPool, target: ModelTarget) -> OpenAICompatClient:
+    """The shared client for a target's endpoint, with that endpoint's limits."""
+    return clients.get(
+        target.base_url,
+        target.api_key_env,
+        max_concurrency=target.max_concurrency,
+        timeout_s=target.timeout_s,
+        rpm=target.rpm,
+        tpm=target.tpm,
+    )
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -66,7 +78,7 @@ async def replay(
     )
     result = await client.chat(
         ChatRequest(
-            model=contender.target.model_id,
+            model=contender.target.wire_model,
             messages=case.messages,
             tools=case.tools,
             temperature=temperature,
@@ -108,16 +120,7 @@ class _Scorer:
     def __init__(self, bench: Benchmark, judge: JudgeChoice, clients: ClientPool) -> None:
         self.bench = bench
         self.judge = judge
-        self.judge_client = (
-            clients.get(
-                judge.target.base_url,
-                judge.target.api_key_env,
-                max_concurrency=judge.target.max_concurrency,
-                timeout_s=judge.target.timeout_s,
-            )
-            if judge.target
-            else None
-        )
+        self.judge_client = client_for(clients, judge.target) if judge.target else None
         self.judge_calls = 0
         self.judge_input_tokens = 0
         self.judge_output_tokens = 0
@@ -135,7 +138,7 @@ class _Scorer:
             self.unjudged += 1
             return "tie", [], None, "The answers differ and no judge was available to compare them."
         verdict = await judge_pair(
-            self.judge_client, self.judge.target.model_id, case, case.baseline, output
+            self.judge_client, self.judge.target.wire_model, case, case.baseline, output
         )
         self.judge_calls += 2
         self.judge_input_tokens += verdict.input_tokens
@@ -165,12 +168,7 @@ async def run_benchmark(
     started_at = _now()
     cases = list(bench.cases[: options.max_cases] if options.max_cases else bench.cases)
     target = contender.target
-    client = clients.get(
-        target.base_url,
-        target.api_key_env,
-        max_concurrency=target.max_concurrency,
-        timeout_s=target.timeout_s,
-    )
+    client = client_for(clients, target)
     scorer = _Scorer(bench, judge, clients)
     results: list[CaseResult] = []
     errors: list[str] = []
@@ -420,7 +418,14 @@ def _summarise(
         baseline_cost_per_case_usd=round(baseline_cost / n, 8) if n else 0.0,
         cost_delta_pct=round(100 * (contender_cost / baseline_cost - 1), 1)
         if baseline_cost
+        and contender.target.priced
+        and baseline_target is not None
+        and baseline_target.priced
         else None,
+        baseline_tokens={
+            "input_total": sum(b.input_tokens for b in baselines),
+            "output_total": sum(b.output_tokens for b in baselines),
+        },
         token_ratio_vs_baseline=round(sum(o.output_tokens for o in outputs) / base_out, 2)
         if base_out
         else None,
@@ -449,9 +454,7 @@ async def measure_noise_floor(
     contender are not evidence of anything.
     """
     target = baseline.target
-    client = clients.get(
-        target.base_url, target.api_key_env, max_concurrency=target.max_concurrency
-    )
+    client = client_for(clients, target)
     chosen = bench.cases[:cases]
     outputs = await asyncio.gather(*(replay(client, baseline, c, stream=False) for c in chosen))
     chars: list[str] = []

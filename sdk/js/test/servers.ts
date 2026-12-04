@@ -68,7 +68,7 @@ export async function startIngest(): Promise<Ingest> {
       state.batches.push(JSON.parse(body.toString("utf8")) as { requests: WireRequest[] });
       state.headers.push(req.headers);
     }
-    sendJson(res, status, { ok: status === 202 });
+    sendJson(res, status, status === 202 ? { ok: true } : { error: "Each request needs a 'model'" });
   });
   return {
     ...server,

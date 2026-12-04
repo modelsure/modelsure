@@ -1743,6 +1743,9 @@
       "verified",
       "illustrative"
      ]
+    },
+    "price_known": {
+     "type": "boolean"
     }
    },
    "required": [
@@ -4460,6 +4463,9 @@
     "cost_delta_pct": {
      "type": "number"
     },
+    "price_known": {
+     "type": "boolean"
+    },
     "run_cost_usd": {
      "type": "number"
     },
@@ -5546,6 +5552,15 @@
       "total_p95_ms"
      ],
      "additionalProperties": false
+    },
+    "modality": {
+     "enum": [
+      "text",
+      "image",
+      "audio",
+      "video",
+      "mixed"
+     ]
     }
    },
    "required": [

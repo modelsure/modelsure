@@ -34,6 +34,7 @@ dependencies = [
   "fastapi>=0.115",
   "uvicorn>=0.30",
   "pydantic>=2.7",
+  "opentelemetry-proto>=1.27",               # OTLP/HTTP protobuf bodies on /v1/traces
 ]
 
 [project.optional-dependencies]

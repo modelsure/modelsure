@@ -45,7 +45,8 @@ def ingested(store: Store, settings: Settings) -> Store:
             "/ingest/v1/litellm", json=litellm_batch(calls[2::3]), headers=headers
         )
     assert native.json()["accepted"] == 140
-    assert traces.status_code == 200 and traces.json() == {}
+    assert traces.status_code == 200 and "partialSuccess" not in traces.json()
+    assert traces.json()["modelsure"]["accepted"] == 140
     assert litellm.json()["accepted"] == 140
     request_discovery(store, DEFAULT_ORG)
     drain(store, settings)

@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
+import time
 from datetime import timedelta
 
+import pytest
 from sqlalchemy import update
 
+from modelsure.config import Settings
 from modelsure.store import DEFAULT_ORG, Store
 from modelsure.store.ids import utcnow
 from modelsure.store.schema import jobs
-from modelsure.worker import JobQueue
+from modelsure.worker import JobQueue, Worker
+from modelsure.worker.jobs import HANDLERS
 
 
 def test_dedup_key_returns_the_active_job(store: Store) -> None:
@@ -88,3 +93,64 @@ def test_release_gives_the_attempt_back(store: Store) -> None:
     assert job is not None and queue.release(job, "w")
     again = queue.claim("w")
     assert again is not None and again.attempts == 1
+
+
+def test_jobs_queued_by_a_command_are_only_run_by_that_command(store: Store) -> None:
+    queue = JobQueue(store)
+    mine = queue.enqueue(DEFAULT_ORG, "estimate", {}, dedup_key="k", owner="cli:a")
+    shared = queue.enqueue(DEFAULT_ORG, "estimate", {}, dedup_key="k")
+    assert mine != shared  # the same work queued by a command and the server stays separate
+    server_job = queue.claim("server")
+    assert server_job is not None and server_job.id == shared
+    assert queue.claim("server") is None  # never the command's job
+    assert queue.claim("other-cli", owner="cli:b") is None
+    command_job = queue.claim("cli", owner="cli:a")
+    assert command_job is not None and command_job.id == mine
+
+
+def test_a_command_job_left_running_is_failed_not_handed_to_the_server(store: Store) -> None:
+    queue = JobQueue(store)
+    job_id = queue.enqueue(DEFAULT_ORG, "estimate", {}, owner="cli:gone")
+    assert queue.claim("cli", owner="cli:gone") is not None
+    with store.tx() as conn:
+        conn.execute(
+            update(jobs)
+            .where(jobs.c.id == job_id)
+            .values(heartbeat_at=utcnow() - timedelta(hours=1))
+        )
+    queue.requeue_stale(60)
+    row = queue.get(job_id) or {}
+    assert row["state"] == "failed"
+    assert "Run the command again" in row["error"]
+
+
+def test_shutdown_hands_a_running_job_back_within_the_grace(
+    store: Store, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def forever(_context: object, _job: object) -> dict[str, object]:
+        await asyncio.sleep(3600)
+        return {}
+
+    monkeypatch.setitem(HANDLERS, "estimate", forever)
+    grace = settings.model_copy(
+        update={"worker": settings.worker.model_copy(update={"shutdown_grace_s": 0.2})}
+    )
+    queue = JobQueue(store)
+    job_id = queue.enqueue(DEFAULT_ORG, "estimate", {})
+
+    async def main() -> float:
+        stop = asyncio.Event()
+        worker = Worker(store, grace)
+        task = asyncio.create_task(worker.run_forever(stop))
+        while (queue.get(job_id) or {}).get("state") != "running":
+            await asyncio.sleep(0.02)
+        started = time.monotonic()
+        stop.set()
+        await task
+        return time.monotonic() - started
+
+    took = asyncio.run(main())
+    assert took < 2
+    row = queue.get(job_id) or {}
+    assert row["state"] == "queued" and row["attempts"] == 0
+    assert Settings().worker.shutdown_grace_s <= 8  # inside a 10 s platform stop window

@@ -1,6 +1,6 @@
 // What Connect offers (docs/13 §2.2): three lanes by how soon results come, each with a short list of connectors,
 // and one form or snippet per connector. Snippets come from Traffic → Connect so both say the same thing (docs/13 §2.1).
-import { liveSnippet, pingSnippet, SUB_QUESTION, type LiveVia, type Snippet, type SubChoice } from '../sources/connectModel';
+import { ingestBase, liveSnippet, pingSnippet, sdkSnippet, SUB_QUESTION, type Snippet, type SubChoice } from '../sources/connectModel';
 
 export type Via = 'litellm' | 'otel' | 'sdk' | 'file';
 export type Lane = 'import' | 'stream' | 'code';
@@ -15,7 +15,7 @@ export interface Field { id: string; label: string; placeholder: string; secret?
 
 export type ConnectorId =
   | 'langfuse' | 'langsmith' | 'helicone' | 'litellm_bucket' | 'cloud_logs' | 'openai_stored' | 'jsonl'
-  | 'openrouter' | 'cloudflare' | 'litellm' | 'otel' | 'kong'
+  | 'openrouter' | 'litellm' | 'otel' | 'kong'
   | 'python' | 'typescript';
 
 export interface Connector {
@@ -55,13 +55,12 @@ export const CONNECTORS: Connector[] = [
   { id: 'jsonl', lane: 'import', name: 'Upload a JSONL file', line: 'An export from LiteLLM, OpenTelemetry or your own logs.', via: 'file', shape: 'upload' },
 
   { id: 'openrouter', lane: 'stream', name: 'OpenRouter Broadcast', line: 'Turn on Broadcast in the OpenRouter dashboard.', via: 'otel', shape: 'snippet' },
-  { id: 'cloudflare', lane: 'stream', name: 'Cloudflare AI Gateway', line: 'A Logpush job sends gateway logs to ModelSure.', via: 'otel', shape: 'snippet' },
   { id: 'litellm', lane: 'stream', name: 'LiteLLM proxy', line: 'One callback in the proxy config.', via: 'litellm', shape: 'snippet' },
   { id: 'otel', lane: 'stream', name: 'OpenTelemetry Collector', line: 'A second exporter next to the one you have.', via: 'otel', shape: 'snippet' },
   { id: 'kong', lane: 'stream', name: 'Kong or Bifrost', line: 'The gateway\'s OpenTelemetry plugin sends a copy.', via: 'otel', shape: 'snippet' },
 
-  { id: 'python', lane: 'code', name: 'Python', line: 'OpenAI, Anthropic, Gemini, LangGraph, PydanticAI.', via: 'sdk', shape: 'snippet' },
-  { id: 'typescript', lane: 'code', name: 'TypeScript', line: 'OpenAI, Anthropic, Gemini, Vercel AI SDK.', via: 'sdk', shape: 'snippet' },
+  { id: 'python', lane: 'code', name: 'Python', line: 'OpenAI, Anthropic and Google Gen AI clients.', via: 'sdk', shape: 'snippet' },
+  { id: 'typescript', lane: 'code', name: 'TypeScript', line: 'OpenAI, Anthropic and @google/genai clients.', via: 'sdk', shape: 'snippet' },
 ];
 
 export const connectorsIn = (lane: Lane) => CONNECTORS.filter((c) => c.lane === lane);
@@ -74,55 +73,35 @@ export function laneFor(via: Via | null): Lane | null {
 
 /** The sub-question a connector asks before its snippet (docs/13 §2.1), if any. */
 export function subQuestion(id: ConnectorId): string | null {
-  return id === 'litellm' || id === 'otel' ? SUB_QUESTION[id] ?? null : null;
+  return id === 'otel' ? SUB_QUESTION.otel ?? null : null;
 }
 
-const origin = (url: string) => {
-  try { return new URL(url).origin; } catch { return ''; }
-};
-
-/** What to paste for a snippet connector. `endpoint` is the OTLP traces URL. */
+/** What to paste for a snippet connector. `endpoint` is the deployment's `ingest_url`. */
 export function snippetFor(id: ConnectorId, endpoint: string, key: string, sub: SubChoice = 'no'): Snippet {
   const d = { mode: 'cloud' as const, ingest_url: endpoint };
+  const base = ingestBase(endpoint);
   switch (id) {
     case 'litellm':
     case 'otel':
-      return liveSnippet(id as LiveVia, d, key, sub);
+      return liveSnippet(id, d, key, sub);
     case 'openrouter':
       return {
         before: ['In OpenRouter, open Settings, then Broadcast, and add an OpenTelemetry destination.'],
         title: 'OpenRouter destination',
-        code: `Endpoint: ${endpoint}\nHeader:   Authorization: Bearer ${key}\n`,
+        code: `Endpoint: ${base}/ingest/v1/traces\nHeader:   Authorization: Bearer ${key}\n`,
         after: ['Save. Every request through OpenRouter now sends ModelSure a copy; your app does not change.'],
-      };
-    case 'cloudflare':
-      return {
-        before: ['In the Cloudflare dashboard, open AI Gateway, then Logs, and create a Logpush job with an HTTP destination.'],
-        title: 'Logpush destination',
-        code: `${origin(endpoint)}/ingest/v1/cloudflare?header_Authorization=Bearer%20${key}\n`,
-        after: ['Turn on request and response bodies in the gateway\'s log settings so prompts and answers come through.'],
       };
     case 'kong':
       return {
         before: ['In the gateway\'s OpenTelemetry plugin, add ModelSure as a traces endpoint. Keep any endpoint you have.'],
         title: 'OpenTelemetry plugin',
-        code: `traces_endpoint: "${endpoint}"\nheaders:\n  Authorization: "Bearer ${key}"\n`,
+        code: `traces_endpoint: "${base}/v1/traces"\nheaders:\n  Authorization: "Bearer ${key}"\n`,
         after: ['Turn on prompt and answer logging in the AI plugin, then reload the gateway.'],
       };
     case 'python':
-      return {
-        before: ['`pip install modelsure`, then set these two variables.'],
-        title: 'app environment',
-        code: `MODELSURE_ENDPOINT="${endpoint}"\nMODELSURE_INGEST_KEY="${key}"\n`,
-        after: ['At startup, before the first model client: `import modelsure; modelsure.init()`. It adds a second exporter; your `OTEL_EXPORTER_OTLP_ENDPOINT` and current exporter stay as they are.'],
-      };
+      return sdkSnippet(base, key, 'python');
     case 'typescript':
-      return {
-        before: ['`npm install modelsure`, then set these two variables.'],
-        title: 'app environment',
-        code: `MODELSURE_ENDPOINT="${endpoint}"\nMODELSURE_INGEST_KEY="${key}"\n`,
-        after: ['At startup, before the first model client: `import { init } from "modelsure"; init();`. It adds a second exporter; your `OTEL_EXPORTER_OTLP_ENDPOINT` and current exporter stay as they are.'],
-      };
+      return sdkSnippet(base, key, 'typescript');
     default:
       return { before: [], title: '', code: '', after: [] };
   }

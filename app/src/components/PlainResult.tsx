@@ -25,7 +25,7 @@ export function PlainResult({ input, variant, numbers = 'auto', extra }: PlainRe
   if (variant === 'cell') return <PlainCell p={p} input={input} detailed={level === 'detailed'} />;
   if (variant === 'line') {
     return (
-      <span className="plain-line">
+      <span className="plain-line" dir="auto">
         <Word p={p} />
         <span className="plain-line-text">{p.verdict ? p.headline : p.cell[1] || p.cell[2]}</span>
         {p.cost && <span className="plain-cost">{p.speed ? `${p.cost} · ${p.speed}` : p.cost}</span>}
@@ -34,7 +34,7 @@ export function PlainResult({ input, variant, numbers = 'auto', extra }: PlainRe
     );
   }
   return (
-    <div className="plain-summary">
+    <div className="plain-summary" dir="auto">
       <p className="plain-head"><Word p={p} /><span className="plain-headline">{p.headline}</span></p>
       <p className="plain-sentences">{p.summary.startsWith(`${p.headline}.`) ? p.summary.slice(p.headline.length + 1).trim() : p.summary}</p>
       {(p.money || p.speed) && <p className="plain-money">{[p.money && sentence(p.money), p.speed && (p.money ? p.speed : sentence(p.speed))].filter(Boolean).join(' · ')}.</p>}

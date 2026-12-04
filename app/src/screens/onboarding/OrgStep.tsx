@@ -4,13 +4,14 @@ import { useId, useState, type FormEvent } from 'react';
 import { useDataSource } from '../../data/context';
 import { orgNameFromEmail } from '../../data/onboarding';
 import { Button } from '../../components/Button';
+import { REGIONS, type RegionKey } from '../../cloud/config';
 import { errorText, type StepProps } from './types';
 import css from './onboarding.module.css';
 
 export function OrgStep({ o, go }: StepProps) {
   const ds = useDataSource();
   const [name, setName] = useState(o.org_name || orgNameFromEmail(o.email));
-  const [region, setRegion] = useState<'us' | 'eu'>('us');
+  const [region, setRegion] = useState<RegionKey>('us');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const hint = useId();
@@ -41,8 +42,12 @@ export function OrgStep({ o, go }: StepProps) {
         </label>
         <fieldset className={css.region}>
           <legend className="field-label">Where your data lives</legend>
-          <label className="check"><input type="radio" name="region" checked={region === 'us'} onChange={() => setRegion('us')} /> United States <span className="mono subtle">us-east-1</span></label>
-          <label className="check"><input type="radio" name="region" checked={region === 'eu'} onChange={() => setRegion('eu')} /> European Union, Frankfurt <span className="mono subtle">eu-central-1</span></label>
+          {(Object.keys(REGIONS) as RegionKey[]).map((k) => (
+            <label key={k} className="check">
+              <input type="radio" name="region" checked={region === k} onChange={() => setRegion(k)} />
+              {' '}{REGIONS[k].name} ({REGIONS[k].city}, <span className="mono">{REGIONS[k].id}</span>)
+            </label>
+          ))}
           <span className="field-hint">Fixed once the organisation is created. Teams in India self-host ModelSure in their own account today.</span>
         </fieldset>
         <ul className={css.facts}>

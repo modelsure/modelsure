@@ -49,6 +49,7 @@ def test_audit_json_is_one_documented_object(runner: CliRunner, project: Path) -
         "files_scanned",
         "findings",
         "also_found",
+        "not_in_feed",
         "next_command",
     }
     assert doc["schema"] == "modelsure.audit/v1"

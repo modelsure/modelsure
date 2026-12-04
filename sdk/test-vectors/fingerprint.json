@@ -1,0 +1,15 @@
+{
+  "about": "Workload fingerprints the SDKs compute at the edge and the server computes on arrival (modelsure.ingest.grouping.prompt_fingerprint). Input: the system prompt as text (every system or developer message's text, joined with a blank line) and the tool names. Rule: replace each run of ASCII digits with 0, each run of ASCII whitespace with one space, trim, lower-case A-Z only, then SHA-256 of prompt + U+001F + sorted tool names joined with commas, as hex; keep the first 16 characters.",
+  "vectors": [
+    {"name": "plain prompt", "system": "You triage support tickets for Halden. Reply in JSON.", "tools": [], "expected": "ca5edccb926d7faf"},
+    {"name": "digits and spacing are normalised", "system": "You triage  support tickets for Halden.\nToday is 2026-12-05. Reply in JSON.", "tools": [], "expected": "31a1b5b3d4800896"},
+    {"name": "same as above with another date", "system": "You triage support tickets for Halden. Today is 2027-01-31.   Reply in JSON.", "tools": [], "expected": "31a1b5b3d4800896"},
+    {"name": "ASCII case is ignored", "system": "YOU TRIAGE support tickets for Halden. Reply in JSON.", "tools": [], "expected": "ca5edccb926d7faf"},
+    {"name": "tool names are sorted", "system": "You help Halden customers with their orders.", "tools": ["lookup_order", "cancel_order"], "expected": "c88b206e1cadf57d"},
+    {"name": "no system prompt, tools only", "system": "", "tools": ["search"], "expected": "c72a523335c53a65"},
+    {"name": "empty", "system": "", "tools": [], "expected": "ffe679bb831c95b6"},
+    {"name": "Arabic prompt keeps its letters", "system": "أنت مساعد خدمة العملاء. أجب في جملتين.", "tools": [], "expected": "d936eb7ea0117be5"},
+    {"name": "Devanagari prompt", "system": "आप ग्राहक सहायता सहायक हैं। दो वाक्यों में उत्तर दें।", "tools": [], "expected": "ef7d0c8caadcc8c5"},
+    {"name": "non-ASCII capitals are not lowered", "system": "Ärger with ÜBER", "tools": [], "expected": "81d024df30f27136"}
+  ]
+}

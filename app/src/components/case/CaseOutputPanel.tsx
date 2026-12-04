@@ -11,7 +11,7 @@ export type DiffTone = 'del' | 'ins' | 'neutral';
 /** Output text; when `segments` is given, words not in the other output are marked. */
 export function OutputText({ output, segments, label, tone = 'neutral' }: { output: Formatted; segments?: Seg[]; label?: string; tone?: DiffTone }) {
   return (
-    <pre className="case-out" tabIndex={0} aria-label={label}>
+    <pre className="case-out" dir="auto" tabIndex={0} aria-label={label}>
       {output.kind === 'tool_call' && <span className="case-out-tool">tool call <b>{output.tool}</b>{'\n'}</span>}
       {segments
         ? segments.map((s, i) => (s.changed ? <mark key={i} className={`diff diff-${tone}`}>{s.text}</mark> : <span key={i}>{s.text}</span>))

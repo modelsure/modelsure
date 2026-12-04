@@ -17,3 +17,21 @@ export const LINK_EXPIRES_MIN = 15;
 
 /** Minutes without a request before Connect shows the fix. */
 export const NO_REQUESTS_HINT_MIN = 10;
+
+/** The two Cloud cells, both on Google Cloud. An organisation's data stays in the one it was created in. */
+export const REGIONS = {
+  us: { name: 'US', city: 'Northern Virginia', id: 'us-east4', ingest: 'https://ingest.us.modelsure.dev' },
+  eu: { name: 'EU', city: 'Frankfurt', id: 'europe-west3', ingest: 'https://ingest.eu.modelsure.dev' },
+} as const;
+export type RegionKey = keyof typeof REGIONS;
+
+/** `us` or `us-east4` → the US cell; anything else → null. */
+export function regionOf(region: string | null | undefined): (typeof REGIONS)[RegionKey] | null {
+  return Object.entries(REGIONS).find(([k, r]) => region === k || region === r.id)?.[1] ?? null;
+}
+
+/** `US (Northern Virginia, us-east4)`; an unknown region reads as given. */
+export function regionLabel(region: string): string {
+  const r = regionOf(region);
+  return r ? `${r.name} (${r.city}, ${r.id})` : region;
+}

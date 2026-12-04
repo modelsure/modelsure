@@ -104,7 +104,9 @@ function Row({ w, d, names, open, onToggle, v4 }: {
       </span>
       <span role="cell" className={`${css.cMoney} ${css.now}`}><span className={css.mLabel}>Now </span>{fmtDollars(w.monthly_now_usd)}</span>
       <span role="cell" className={`${css.cMoney} ${css.after}`}>
-        {delta === null ? <span className={css.nil} aria-label="no change">—</span> : <><span className={css.mLabel}>If moved </span>{fmtDollars(w.monthly_model_usd!)}</>}
+        {delta !== null ? <><span className={css.mLabel}>If moved </span>{fmtDollars(w.monthly_model_usd!)}</>
+          : w.model_id ? <><span className={css.mLabel}>If moved </span>unknown</>
+          : <span className={css.nil} aria-label="no change">—</span>}
       </span>
       <span role="cell" className={`${css.cMoney} ${css.delta}`}>
         {delta !== null && <><span className={css.mLabel}>Change </span>{fmtDelta(delta)}</>}

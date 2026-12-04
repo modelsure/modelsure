@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Scenario } from '@fixtures/types';
 import { changeText, homeSummary, needsYouText, plainResult, statusText, type PlainText } from './plain';
 import { plainInputFor } from './plainInput';
-import { costWords, daysLeft, moneyWords, rangeWords } from './format';
+import { costPhrase, costWords, daysLeft, fmtPct, moneyWords, rangeWords, runCostPct } from './format';
 import { METHOD_TERMS, NEVER_TERMS, TERMS, term } from './terms';
 import { retireTag } from './verdict';
 
@@ -212,6 +212,47 @@ describe('needs you and changes (§6.4)', () => {
     expect(changeText(ch('chg-price-evt-gflash-reprice-gemini-3.6-flash'))).toBe('gemini-3.6-flash doubles in price.');
     expect(changeText(ch('chg-retire-evt-gflash-retire'), ctx)).toBe('gemini-3.6-flash retires on 2027-01-28.');
     expect(changeText(ch('chg-found-fastag-recharge'))).toBe('New workload found: fastag-recharge.');
+  });
+});
+
+describe('unknown cost (no price for the model)', () => {
+  const live = sc('live-capture');
+  const names = (id: string) => id;
+  it('reads as unknown, never as about the same', () => {
+    for (const v of [null, undefined, Number.NaN]) {
+      expect(costWords(v)).toBe('cost unknown');
+      expect(costPhrase(v)).toBe('cost unknown');
+      expect(moneyWords(v)).toBe('cost unknown');
+      expect(fmtPct(v)).toBe('unknown');
+    }
+    expect(costWords(0)).toBe('about the same cost');
+  });
+  it('a result without a cost figure says so in the cell and the summary', () => {
+    const i = input(live, 'card-dispute', 'gemma-4-27b-it');
+    const p = plainResult({ ...i, run: { ...i.run!, cost_delta_pct: null as unknown as number }, monthly: null });
+    expect(p.cost).toBe('cost unknown');
+    expect(p.summary).toContain('Cost unknown.');
+    expect(p.summary).not.toContain('about the same');
+  });
+  it('a run whose price is not known shows cost unknown, not its placeholder 0%', () => {
+    const i = input(live, 'card-dispute', 'gemma-4-27b-it');
+    const p = plainResult({ ...i, run: { ...i.run!, cost_delta_pct: 0, price_known: false }, monthly: null });
+    expect(p.cost).toBe('cost unknown');
+    expect(p.summary).toContain('Cost unknown.');
+    expect(p.summary).not.toContain('about the same');
+    expect(runCostPct({ cost_delta_pct: -12, price_known: true })).toBe(-12);
+    expect(runCostPct({ cost_delta_pct: -12 })).toBe(-12);
+  });
+  it('a model with no monthly figure is not shown as saving nothing', () => {
+    const i = input(live, 'card-dispute', 'gemma-4-27b-it');
+    const p = plainResult({ ...i, monthly: { now_usd: 1200, model_usd: null as unknown as number } });
+    expect(p.money).toBe('cost unknown');
+    const w = live.dashboard!.workloads[0]!;
+    const better = statusText({ ...w, kind: 'better_option', model_id: 'gemma-4-27b-it', monthly_model_usd: null, unsettled_model_id: null }, names);
+    expect(better.headline).toBe('Better option found: cost unknown');
+    expect(better.sentence).toBe('gemma-4-27b-it is as good as your current model; its cost is unknown.');
+    const review = statusText({ ...w, kind: 'needs_review', model_id: 'gemma-4-27b-it', monthly_model_usd: null }, names);
+    expect(review.sentence).toMatch(/^gemma-4-27b-it could save an unknown amount a month, but can't tell yet\./);
   });
 });
 

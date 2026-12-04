@@ -21,6 +21,7 @@
  * by shape, so this SDK adds no dependency.
  */
 
+import { systemPrompt } from "./fingerprint.js";
 import { patchedProviders } from "./instrument.js";
 import { newId, type Call, type ToolCall } from "./record.js";
 import { currentRuntime } from "./runtime.js";
@@ -47,6 +48,8 @@ const PROVIDER_FAMILY: Record<string, string> = {
   "az.ai.openai": "openai",
   "azure.ai.openai": "openai",
   anthropic: "anthropic",
+  "gcp.gen_ai": "google",
+  "gcp.gemini": "google",
 };
 const MAX_OPEN_SPANS = 10_000;
 
@@ -116,10 +119,12 @@ function captureSpan(span: SpanLike, inherited: string | undefined): void {
   };
   const calls = outputToolCalls(a);
   if (calls.length) call.toolCalls = calls;
+  // Read the messages for every span: the system prompt in them gives the workload fingerprint.
+  const messages = inputMessages(span, a);
   rt.capture(call, {
-    messages: () => inputMessages(span, a),
+    messages,
     content: () => outputText(span, a),
-    system: a["gen_ai.system_instructions"] ?? indexedSystem(a),
+    system: systemPrompt(messages),
     sampleKey: span.spanContext().traceId,
     workload: str(a["modelsure.workload"]) ?? inherited,
   });
@@ -187,10 +192,6 @@ function indexed(a: Attributes, prefix: string): Attributes[] {
     items.set(index, item);
   }
   return [...items.entries()].sort(([x], [y]) => x - y).map(([, item]) => item);
-}
-
-function indexedSystem(a: Attributes): unknown {
-  return a["gen_ai.prompt.0.role"] === "system" ? a["gen_ai.prompt.0.content"] : undefined;
 }
 
 function eventJson(span: SpanLike, name: string, attribute: string): unknown {

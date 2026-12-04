@@ -161,6 +161,46 @@ def retry_after_seconds(headers: httpx.Headers) -> float | None:
     return None
 
 
+class RateLimit:
+    """At most ``rpm`` requests and ``tpm`` tokens in any one minute, for one endpoint.
+
+    Tokens are estimated before the call (about four characters a token, plus the answer's
+    ``max_tokens``), which is what providers count against a limit too. A single request larger
+    than ``tpm`` still goes, alone, rather than waiting forever.
+    """
+
+    WINDOW_S = 60.0
+
+    def __init__(
+        self,
+        rpm: int | None,
+        tpm: int | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Sleep = asyncio.sleep,
+    ) -> None:
+        self.rpm, self.tpm = rpm, tpm
+        self._clock, self._sleep = clock, sleep
+        self._sent: list[tuple[float, int]] = []
+
+    async def acquire(self, tokens: int) -> None:
+        while True:
+            now = self._clock()
+            self._sent = [(at, n) for at, n in self._sent if now - at < self.WINDOW_S]
+            used = sum(n for _, n in self._sent)
+            fits_requests = self.rpm is None or len(self._sent) < self.rpm
+            fits_tokens = self.tpm is None or not self._sent or used + tokens <= self.tpm
+            if fits_requests and fits_tokens:
+                self._sent.append((now, tokens))
+                return
+            await self._sleep(max(self.WINDOW_S - (now - self._sent[0][0]), 0.01))
+
+
+def estimate_tokens(request: ChatRequest) -> int:
+    """A rough count of the tokens a request uses, for rate limits only."""
+    return len(json.dumps(request.body(), ensure_ascii=False)) // 4 + (request.max_tokens or 0)
+
+
 class OpenAICompatClient:
     """Async client for ``{base_url}/chat/completions``. Share one per endpoint.
 
@@ -181,6 +221,8 @@ class OpenAICompatClient:
         backoff_cap_s: float = 20.0,
         sleep: Sleep = asyncio.sleep,
         transport: httpx.AsyncBaseTransport | None = None,
+        rpm: int | None = None,
+        tpm: int | None = None,
     ) -> None:
         headers = {"user-agent": f"modelsure/{__version__}"}
         if api_key:
@@ -191,6 +233,7 @@ class OpenAICompatClient:
         self._backoff_cap_s = backoff_cap_s
         self._sleep = sleep
         self._gate = asyncio.Semaphore(max_concurrency)
+        self._limit = RateLimit(rpm, tpm, sleep=sleep) if rpm or tpm else None
         self._paused_until = 0.0
         self._http = httpx.AsyncClient(
             base_url=self.base_url,
@@ -220,6 +263,8 @@ class OpenAICompatClient:
         while True:
             attempt += 1
             await self._wait_for_pause()
+            if self._limit is not None:
+                await self._limit.acquire(estimate_tokens(request))
             try:
                 async with self._gate:
                     result = await (
@@ -229,7 +274,8 @@ class OpenAICompatClient:
             except _Retry as retry:
                 if attempt > self.max_retries:
                     raise ProviderError(
-                        f"{request.model}: gave up after {attempt} attempts ({retry.reason}).",
+                        f"{request.model} at {self.base_url}: gave up after {attempt} attempts "
+                        f"({retry.reason}).",
                         status=retry.status,
                         retryable=True,
                     ) from None
@@ -273,7 +319,7 @@ class OpenAICompatClient:
         try:
             response = await self._http.post("/chat/completions", json=request.body())
         except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as error:
-            raise _Retry(type(error).__name__) from error
+            raise _Retry(_network_reason(error)) from error
         self._check(response, response.text)
         total_ms = (time.perf_counter() - started) * 1000
         try:
@@ -334,7 +380,7 @@ class OpenAICompatClient:
                             slot["arguments"] += function.get("arguments") or ""
                         finish_reason = choice.get("finish_reason") or finish_reason
         except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as error:
-            raise _Retry(type(error).__name__) from error
+            raise _Retry(_network_reason(error)) from error
         return ChatResult(
             content="".join(content) if content or not calls else None,
             tool_calls=[
@@ -373,6 +419,14 @@ def _error_message(body: str) -> str:
     return body.strip()[:200]
 
 
+def _network_reason(error: Exception) -> str:
+    if isinstance(error, httpx.ConnectError):
+        return "could not connect"
+    if isinstance(error, httpx.TimeoutException):
+        return "timed out"
+    return type(error).__name__
+
+
 class ClientPool:
     """One shared client per endpoint and key, so concurrency limits apply per endpoint."""
 
@@ -387,11 +441,16 @@ class ClientPool:
         *,
         max_concurrency: int = 8,
         timeout_s: float = 120.0,
+        rpm: int | None = None,
+        tpm: int | None = None,
     ) -> OpenAICompatClient:
         key = (base_url.rstrip("/"), api_key_env)
         client = self._clients.get(key)
         if client is None:
-            options = {"max_concurrency": max_concurrency, "timeout_s": timeout_s, **self._options}
+            options = {
+                "max_concurrency": max_concurrency, "timeout_s": timeout_s, "rpm": rpm, "tpm": tpm,
+                **self._options,
+            }  # fmt: skip
             client = OpenAICompatClient.from_env(base_url, api_key_env, **options)
             self._clients[key] = client
         return client

@@ -18,6 +18,7 @@ import { plainWords } from '../../lib/plain';
 import { BenchContext, StrataDiff, largestShift, strataRows, stratumWeight } from '../../components/case';
 import { fmtCount, fmtDate, fmtDateTime, plural } from '../../lib/format';
 import { toMatrix, toSources, toWorkload } from '../../lib/href';
+import { notTestable } from '../../lib/modality';
 import { useTitle } from '../../lib/useTitle';
 import { activityFor, diffInto, parseDiffParam, versionState } from './sourcesModel';
 import './sources.css';
@@ -96,6 +97,7 @@ function WorkloadView({ data, back, onAccepted }: { data: WorkloadData; back: Re
     }
   };
 
+  const unsupported = notTestable(w);
   const intoShift = into ? largestShift(into.strata_shift.map((s) => ({ stratum: s.stratum, before: s.share_before_pct, after: s.share_after_pct }))) : null;
 
   return (
@@ -112,12 +114,14 @@ function WorkloadView({ data, back, onAccepted }: { data: WorkloadData; back: Re
             {w.critical && <><span className="sep">·</span><Term id="strict" />, allowed drop {current.margin_pts} points</>}
           </p>
         </div>
-        <div className="page-actions">
-          <Button href={toMatrix()}>Compare models</Button>
-          {proposed && data.acceptBench && (
-            <Button variant="primary" onClick={() => void accept(proposed)} disabled={!!accepting}>Accept v{proposed.version}</Button>
-          )}
-        </div>
+        {unsupported ? <p className="note page-actions">{unsupported}</p> : (
+          <div className="page-actions">
+            <Button href={toMatrix()}>Compare models</Button>
+            {proposed && data.acceptBench && (
+              <Button variant="primary" onClick={() => void accept(proposed)} disabled={!!accepting}>Accept v{proposed.version}</Button>
+            )}
+          </div>
+        )}
       </header>
 
       <dl className="facts">
@@ -137,11 +141,11 @@ function WorkloadView({ data, back, onAccepted }: { data: WorkloadData; back: Re
         ) : into ? (
           <p>
             {intoShift ? <><span className="mono">{intoShift.stratum}</span> went from <span className="num">{intoShift.before ?? 0}%</span> to <span className="num">{intoShift.after ?? 0}%</span> of traffic. </> : null}
-            {into.reason} v{current.version} was built on <span className="num">{fmtDate(into.created_at)}</span> and is in use;
+            {into.reason} v{current.version} was built <span className="num">{fmtDateTime(into.created_at)}</span> and is in use;
             the benchmark now matches today's traffic.
           </p>
         ) : (
-          <p>Matches. v{current.version} was built on <span className="num">{fmtDate(current.created_at)}</span> and matches today's traffic.</p>
+          <p>Matches. v{current.version} was built <span className="num">{fmtDateTime(current.created_at)}</span> and matches today's traffic.</p>
         )}
         {accepted && (
           <p className="accepted" role="status">
@@ -182,7 +186,7 @@ function WorkloadView({ data, back, onAccepted }: { data: WorkloadData; back: Re
                     <td className="nw">
                       <span className="num ver">v{b.version}</span> <span className={`tag${state === 'superseded' ? ' tag-quiet' : ''}`}>{state === 'current' ? 'in use' : state === 'proposed' ? 'suggested' : 'replaced'}</span>
                     </td>
-                    <td className="num">{fmtDate(b.created_at)}</td>
+                    <td className="num nw">{fmtDateTime(b.created_at)}</td>
                     <td className="num">{fmtCount(b.case_count)}</td>
                     <td className="num">{b.strata.length}</td>
                     <td className="num">{b.margin_pts} points</td>

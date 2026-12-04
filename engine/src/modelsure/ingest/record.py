@@ -8,7 +8,9 @@ them, so a byte-for-byte comparison means something.
 
 from __future__ import annotations
 
+import hashlib
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -47,6 +49,15 @@ class RequestRecord:
     workload: str | None = None
     tags: dict[str, str] = field(default_factory=dict)
     metadata_only: bool = False
+    # The workload fingerprint an SDK computed at the edge (16 hex digits), so a call sent as
+    # metadata only still lands in the workload its sampled siblings define.
+    fingerprint: str | None = None
+    # True when an SDK already decided at the edge whether to keep the body. The server then
+    # applies only its daily cap, never a second share.
+    edge_sampled: bool = False
+    # "text", or what else the call takes in or makes: "image", "video", "audio", "mixed".
+    # Set by :func:`modelsure.ingest.modality.detect` at ingest.
+    modality: str = "text"
 
     @property
     def has_body(self) -> bool:
@@ -69,6 +80,20 @@ class RequestRecord:
             "params": self.params,
             "response": {"content": self.response_content, "tool_calls": self.response_tool_calls},
         }
+
+
+@dataclass
+class Parsed:
+    """What a parser made of one batch: records, one problem per item refused, and a count of
+    items skipped on purpose, by reason (``"not a model call"``)."""
+
+    records: list[RequestRecord] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+    skipped: Counter[str] = field(default_factory=Counter)
+
+    def skip(self, reason: str, count: int = 1) -> None:
+        if count:
+            self.skipped[reason] += count
 
 
 def as_object(value: Any, fallback: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -102,8 +127,78 @@ def to_datetime(value: Any) -> datetime:
     raise RecordError(f"'{value!r}' is not a timestamp")
 
 
+MEDIA_PART_TYPES = {
+    "image_url": "image",
+    "input_image": "image",
+    "image": "image",
+    "image_file": "image",
+    "input_audio": "audio",
+    "audio": "audio",
+    "audio_url": "audio",
+    "video_url": "video",
+    "video": "video",
+    "input_video": "video",
+    "file": "file",
+    "input_file": "file",
+    "document": "file",
+}
+"""Content part types that are not text, and the kind of media each carries."""
+
+
+def media_reference(part: dict[str, Any]) -> dict[str, Any]:
+    """A reference to one non-text part: its kind and where it lives, never its bytes.
+
+    ``https://`` addresses are kept so a later multimodal test could fetch them. Inline data
+    (``data:`` URLs, base64 fields) is reduced to its media type, size and SHA-256, so the same
+    image is recognisable across requests without storing it.
+    """
+    kind = MEDIA_PART_TYPES.get(str(part.get("type")), "file")
+    reference: dict[str, Any] = {"type": kind}
+    location = _part_location(part)
+    if location.startswith(("http://", "https://", "gs://", "s3://")):
+        reference["url"] = location
+    elif location:
+        payload = location
+        if location.startswith("data:"):
+            header, _, payload = location.partition(",")
+            reference["mime"] = header.removeprefix("data:").split(";")[0] or None
+        reference["bytes"] = len(payload) * 3 // 4
+        reference["sha256"] = hashlib.sha256(payload.encode()).hexdigest()
+    return reference
+
+
+def _part_location(part: dict[str, Any]) -> str:
+    for key in ("image_url", "audio_url", "video_url", "file", "source", "input_audio"):
+        value = part.get(key)
+        if isinstance(value, str):
+            return value
+        if isinstance(value, dict):
+            for inner in ("url", "file_data", "data", "uri", "file_id"):
+                if isinstance(value.get(inner), str):
+                    return str(value[inner])
+    for key in ("url", "image_url", "data", "file_data", "file_id"):
+        if isinstance(part.get(key), str):
+            return str(part[key])
+    return ""
+
+
+def media_parts(content: Any) -> list[dict[str, Any]]:
+    """References to every non-text part in message content (empty for plain text)."""
+    if not isinstance(content, list):
+        return []
+    return [
+        media_reference(part)
+        for part in content
+        if isinstance(part, dict) and str(part.get("type")) in MEDIA_PART_TYPES
+    ]
+
+
 def text_of(content: Any) -> str:
-    """Flatten message content (a string or a list of parts) into plain text."""
+    """Flatten message content (a string or a list of parts) into plain text.
+
+    A non-text part becomes a short marker such as ``[image]``; the part itself is kept as a
+    reference by :func:`normalise_messages`.
+    """
     if content is None:
         return ""
     if isinstance(content, str):
@@ -118,7 +213,7 @@ def text_of(content: Any) -> str:
                 if kind in ("text", "input_text", "output_text"):
                     pieces.append(str(part.get("text") or part.get("content") or ""))
                 else:
-                    pieces.append(f"[{kind}]")
+                    pieces.append(f"[{MEDIA_PART_TYPES.get(str(kind), kind)}]")
         return "".join(pieces)
     if isinstance(content, dict):
         return text_of(content.get("text") or content.get("content"))
@@ -157,7 +252,11 @@ def normalise_tool_calls(calls: Any) -> list[ToolCall] | None:
 
 
 def normalise_messages(messages: Any) -> list[Message] | None:
-    """Messages in the OpenAI chat shape with text content."""
+    """Messages in the OpenAI chat shape with text content.
+
+    Non-text parts (images, audio, files) are listed under ``media`` as references, so the
+    message still reads as text while nothing about what was attached is lost.
+    """
     if messages is None:
         return None
     if isinstance(messages, str):
@@ -172,6 +271,9 @@ def normalise_messages(messages: Any) -> list[Message] | None:
         if role == "developer":
             role = "system"
         message: Message = {"role": role, "content": text_of(raw.get("content"))}
+        media = media_parts(raw.get("content"))
+        if media:
+            message["media"] = media
         tool_calls = normalise_tool_calls(raw.get("tool_calls"))
         if tool_calls:
             message["tool_calls"] = tool_calls

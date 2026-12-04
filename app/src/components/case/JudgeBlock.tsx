@@ -43,7 +43,7 @@ export function JudgeBlock({ entry, judgeModel }: { entry: Entry; judgeModel?: s
       ) : (
         <p className="judge-none">{whyNotJudged(entry.outcome)}</p>
       )}
-      <p className="judge-reason">{entry.reason}</p>
+      <p className="judge-reason" dir="auto">{entry.reason}</p>
     </section>
   );
 }

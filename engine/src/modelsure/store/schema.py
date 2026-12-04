@@ -268,6 +268,8 @@ jobs = Table(
     Column("max_attempts", Integer, nullable=False, default=3),
     Column("run_after", UTCDateTime, nullable=False),
     Column("claimed_by", String(128)),
+    # Set when a command line run queued the job: only that process runs it, with its settings.
+    Column("owner", String(128)),
     Column("heartbeat_at", UTCDateTime),
     Column("progress", JSON),
     Column("result", JSON),

@@ -55,7 +55,13 @@ def _protect_audit_log(conn: Connection) -> None:
         )
 
 
-MIGRATIONS: tuple[Migration, ...] = (_initial_schema,)
+def _job_owner(conn: Connection) -> None:
+    """Jobs queued from the command line belong to that process (schema version 2)."""
+    if "owner" not in {c["name"] for c in inspect(conn).get_columns("jobs")}:
+        conn.execute(text("ALTER TABLE jobs ADD COLUMN owner VARCHAR(128)"))
+
+
+MIGRATIONS: tuple[Migration, ...] = (_initial_schema, _job_owner)
 """Every migration, in order. Position ``i`` is schema version ``i + 1``."""
 
 LATEST_VERSION = len(MIGRATIONS)

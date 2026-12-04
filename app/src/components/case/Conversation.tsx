@@ -15,7 +15,7 @@ function MessageRow({ m }: { m: Message }) {
   return (
     <li className={`msg msg-${m.role}`}>
       <div className="msg-role">{roleLabel(m, f.kind === 'tool_call' ? f.tool : undefined)}</div>
-      <pre className={`msg-body${f.kind === 'text' ? ' msg-prose' : ''}`}>{f.text}</pre>
+      <pre className={`msg-body${f.kind === 'text' ? ' msg-prose' : ''}`} dir="auto">{f.text}</pre>
     </li>
   );
 }
@@ -45,7 +45,7 @@ export function BenchContext({ systemPrompt, tools, defaultOpen = false }: { sys
   return (
     <div className="bench-context">
       <Collapsible title="System prompt" meta={<span className="num">{systemPrompt.length.toLocaleString('en-US')} characters</span>} defaultOpen={defaultOpen}>
-        <pre className="msg-body msg-prose">{systemPrompt}</pre>
+        <pre className="msg-body msg-prose" dir="auto">{systemPrompt}</pre>
       </Collapsible>
       {tools && tools.length > 0 && (
         <Collapsible title="Tool schemas" meta={<span className="mono">{tools.map((t) => t.name).join(' · ')}</span>}>

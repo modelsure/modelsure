@@ -15,7 +15,7 @@ import { Money } from '../../components/Money';
 import { SegmentedControl } from '../../components/SegmentedControl';
 import { SkeletonRows } from '../../components/SkeletonRows';
 import { VerdictLabel } from '../../components/VerdictLabel';
-import { fmtCount, fmtDate, fmtDollars, fmtPct, plural } from '../../lib/format';
+import { fmtCount, fmtDate, fmtDollars, fmtPct, plural, runCostPct } from '../../lib/format';
 import { build, toCost, toWorkload } from '../../lib/href';
 import { planAssignments, planBill, planName, type Plan } from '../../lib/plans';
 import { plainWords, speedFlagShort, tokenCountSentence } from '../../lib/plain';
@@ -111,7 +111,7 @@ function Cost({ data }: { data: MatrixData & { models: Model[] } }) {
     const run = a.moved ? runOf(a.workloadId, a.contenderId) : undefined;
     const model = C.get(a.contenderId);
     const cur = C.get(wOf.get(a.workloadId)?.baseline_contender_id ?? '');
-    const t = run && model && cur ? tokenCountSentence(run.token_ratio_vs_baseline, run.cost_delta_pct, model, cur) : null;
+    const t = run && model && cur ? tokenCountSentence(run.token_ratio_vs_baseline, runCostPct(run), model, cur) : null;
     return t ? [`${model!.label} on ${a.workloadId}: ${t}`] : [];
   }) : [];
 

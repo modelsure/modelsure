@@ -20,6 +20,7 @@ import { useTitle } from '../../lib/useTitle';
 import { AuditSection } from './AuditSection';
 import { BudgetSection } from './BudgetSection';
 import { MembersSection } from './MembersSection';
+import { regionLabel } from '../../cloud/config';
 import { channelParts, endpointKey, endpointsOf, renderYaml, type Endpoint } from './yaml';
 import './settings.css';
 import '../../styles/traffic-plain.css';
@@ -330,7 +331,7 @@ function Account({ deployment, me }: { deployment: Deployment; me: Member }) {
         <dt>Signed in as</dt><dd>{me.name} <span className="mono subtle">{me.handle}{me.email ? ` · ${me.email}` : ''}</span></dd>
         <dt>Role</dt><dd>{me.role}</dd>
         <dt>Sign-in</dt><dd>Email sign-in link</dd>
-        <dt>Region</dt><dd>{deployment.region ?? 'To be confirmed'}</dd>
+        <dt>Region</dt><dd>{deployment.region ? regionLabel(deployment.region) : 'To be confirmed'}</dd>
       </dl>
       <div><Button disabled aria-describedby="ac-note">Sign out</Button></div>
       <p className="note" id="ac-note">Signing out is off in this demo.</p>

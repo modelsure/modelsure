@@ -7,14 +7,15 @@ and sampling rules are enforced in exactly one place.
 from __future__ import annotations
 
 import random
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 from typing import Any
 
 from modelsure.config import Settings
-from modelsure.ingest import grouping
-from modelsure.ingest.masking import Masker
+from modelsure.ingest import grouping, modality
+from modelsure.ingest.masking import Masker, build_rules
 from modelsure.ingest.record import RequestRecord
 from modelsure.ingest.sampling import (
     CapturePolicy,
@@ -23,6 +24,7 @@ from modelsure.ingest.sampling import (
     truncate_body,
     within_share,
 )
+from modelsure.sdk.scrub import Rule
 from modelsure.store import Store
 from modelsure.store.blobs import put_json, request_key
 from modelsure.store.ids import canonical_json, new_id, sha256_hex
@@ -30,9 +32,23 @@ from modelsure.store.ids import canonical_json, new_id, sha256_hex
 CAPTURE_SETTING = "capture"
 
 
+# Why a request was stored as metadata only. Shown in import summaries and ingest replies.
+NO_BODY_SENT = "no prompt and answer were sent"
+NOT_TEXT = "not text (image, audio or video)"
+FAILED_CALL = "the call failed"
+SAMPLED_OUT = "outside the sample share"
+DAILY_CAP = "daily cap for the workload reached"
+ALREADY_RECEIVED = "already received"
+
+
 @dataclass
 class IngestResult:
-    """What happened to one batch. ``rejected`` holds one plain sentence per item refused."""
+    """What happened to one batch.
+
+    ``rejected`` holds one plain sentence per item refused; ``skipped`` counts items left out on
+    purpose (not model calls, already received), and ``metadata_only`` counts why stored
+    requests did not keep their prompt and answer.
+    """
 
     accepted: int = 0
     duplicates: int = 0
@@ -40,6 +56,10 @@ class IngestResult:
     secrets_masked: int = 0
     rejected: list[str] = field(default_factory=list)
     workloads: set[str] = field(default_factory=set)
+    skipped: Counter[str] = field(default_factory=Counter)
+    metadata_only: Counter[str] = field(default_factory=Counter)
+    non_text_workloads: set[str] = field(default_factory=set)
+    source_format: str | None = None
 
     def merge(self, other: IngestResult) -> None:
         self.accepted += other.accepted
@@ -48,10 +68,18 @@ class IngestResult:
         self.secrets_masked += other.secrets_masked
         self.rejected.extend(other.rejected)
         self.workloads |= other.workloads
+        self.skipped.update(other.skipped)
+        self.metadata_only.update(other.metadata_only)
+        self.non_text_workloads |= other.non_text_workloads
 
     def as_dict(self) -> dict[str, Any]:
+        """The reply every ingest route sends (OTLP routes add it beside the OTLP fields)."""
         return {
             "accepted": self.accepted,
+            "kept_in_full": self.bodies_kept,
+            "skipped": sum(self.skipped.values()),
+            "skipped_reasons": dict(self.skipped),
+            "metadata_only_reasons": dict(self.metadata_only),
             "duplicates": self.duplicates,
             "bodies_kept": self.bodies_kept,
             "rejected": len(self.rejected),
@@ -59,9 +87,9 @@ class IngestResult:
         }
 
 
-def mask_record(record: RequestRecord) -> int:
+def mask_record(record: RequestRecord, rules: Sequence[Rule] | None = None) -> int:
     """Mask secrets in place. Returns how many distinct values were replaced."""
-    masker = Masker()
+    masker = Masker(rules) if rules is not None else Masker()
     if record.messages is not None:
         record.messages = masker.mask(record.messages)
     if record.tools is not None:
@@ -82,6 +110,10 @@ class IngestService:
         self.store = store
         self.settings = settings
         self._rng = rng or random.SystemRandom()
+        self.mask_rules = build_rules(settings.ingest.mask, settings.ingest.mask_patterns)
+        self.group_by: tuple[str, ...] = tuple(
+            settings.workloads.group_by or grouping.DEFAULT_GROUP_BY
+        )
 
     def capture_policy(self, org_id: str) -> CapturePolicy:
         """Configured defaults, overridden by what the organisation saved in Settings."""
@@ -128,16 +160,24 @@ class IngestService:
             lambda: {"count": 0, "last": None, "model": None, "provider": None, "streaming": False}
         )
         for record in records:
-            result.secrets_masked += mask_record(record)
+            result.secrets_masked += mask_record(record, self.mask_rules)
+            if record.modality == modality.TEXT:
+                modality.classify(record)
             workload_id = self._workload_for(org_id, source_id, record)
-            stored, kept = self._store_one(
+            stored, why_not = self._store_one(
                 org_id, source_id, workload_id, record, policy, share_gate
             )
             if not stored:
                 result.duplicates += 1
+                result.skipped[ALREADY_RECEIVED] += 1
                 continue
             result.accepted += 1
-            result.bodies_kept += kept
+            if why_not is None:
+                result.bodies_kept += 1
+            else:
+                result.metadata_only[why_not] += 1
+            if record.modality != modality.TEXT:
+                result.non_text_workloads.add(workload_id)
             result.workloads.add(workload_id)
             stats = seen[workload_id]
             stats["count"] += 1
@@ -168,7 +208,7 @@ class IngestService:
         return result
 
     def _workload_for(self, org_id: str, source_id: str, record: RequestRecord) -> str:
-        key = grouping.fingerprint(record)
+        key = grouping.fingerprint(record, self.group_by)
         return self.store.ensure_workload(
             org_id,
             key,
@@ -186,8 +226,13 @@ class IngestService:
         record: RequestRecord,
         policy: CapturePolicy,
         share_gate: bool,
-    ) -> tuple[bool, int]:
-        """Write one request. Returns ``(stored, bodies_kept)``."""
+    ) -> tuple[bool, str | None]:
+        """Write one request. Returns ``(stored, why the body was not kept or None)``.
+
+        A body is never kept for a non-text request: replaying its text alone would test the
+        models on a different question. A record the SDK already sampled at the edge skips the
+        share gate; the daily cap always applies.
+        """
         request_id = new_id("req")
         ts = record.ts.astimezone(UTC)
         day = ts.date().isoformat()
@@ -209,20 +254,28 @@ class IngestService:
         evicted_ref: str | None = None
         with self.store.tx() as conn:
             if not self.store.insert_request(conn, row):
-                return False, 0
+                return False, None
             rate = policy.rate_for(workload_id)
-            wants_body = record.has_body and record.status == "ok"
-            eligible = wants_body and (
-                not share_gate
-                or passes_share_gate(
-                    org_id, record.trace_id or record.external_id or request_id, rate
-                )
+            gated = share_gate and not (record.edge_sampled and self.settings.ingest.edge_sampling)
+            why_not = (
+                NO_BODY_SENT
+                if not record.has_body
+                else NOT_TEXT
+                if record.modality != modality.TEXT
+                else FAILED_CALL
+                if record.status != "ok"
+                else None
             )
+            if why_not is None and gated:
+                trace = record.trace_id or record.external_id or request_id
+                if not passes_share_gate(org_id, trace, rate):
+                    why_not = SAMPLED_OUT
+            eligible = why_not is None
             counters = self.store.bump_capture_counter(
                 conn, org_id, workload_id, day, eligible=eligible
             )
-            if not eligible:
-                return True, 0
+            if why_not is not None:
+                return True, why_not
             decision = reservoir_decision(
                 counters["eligible"],
                 counters["kept"],
@@ -230,16 +283,18 @@ class IngestService:
                 self._rng,
             )
             kept_after = counters["kept"] + (0 if decision.evict_one else 1)
-            share_ok = not share_gate or within_share(kept_after, counters["seen"], rate)
-            if not decision.keep or not share_ok:
-                return True, 0
+            share_ok = not gated or within_share(kept_after, counters["seen"], rate)
+            if not decision.keep:
+                return True, DAILY_CAP
+            if not share_ok:
+                return True, SAMPLED_OUT
             if decision.evict_one:
                 day_start = datetime.combine(ts.date(), time(), UTC)
                 victim = self.store.pick_body_to_evict(
                     conn, org_id, workload_id, day_start, self._rng.randrange(counters["kept"])
                 )
                 if victim is None:
-                    return True, 0
+                    return True, DAILY_CAP
                 self.store.drop_body(conn, victim["id"])
                 evicted_ref = victim["blob_ref"]
             body, truncated = truncate_body(record.body(), policy.max_body_bytes)
@@ -252,4 +307,4 @@ class IngestService:
                 self.store.add_kept(conn, org_id, workload_id, day, 1)
         if evicted_ref:
             self.store.blobs.delete(evicted_ref)
-        return True, 1
+        return True, None

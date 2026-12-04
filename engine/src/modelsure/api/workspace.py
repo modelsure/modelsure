@@ -18,7 +18,7 @@ from typing import Any, Literal, TypeGuard
 
 from modelsure.actions import ActionError
 from modelsure.api.auth import Principal
-from modelsure.config import Settings
+from modelsure.config import ConfigError, CostSettings, Settings
 from modelsure.contract import contender_to_contract, iso, workload_to_contract
 from modelsure.eval import Engine, load_engine
 from modelsure.eval.types import Benchmark
@@ -26,6 +26,7 @@ from modelsure.feed import Feed, FeedError, load_feed
 from modelsure.providers import PriceCatalogue
 from modelsure.store import Row, Store
 from modelsure.worker.jobs import JobContext
+from modelsure.worker.targets import recorded_host
 
 # ``Contender['provider']`` in types.ts: where a model is called. Makers outside this list are
 # reached through a gateway or a server of the team's own, which the contract calls self_hosted.
@@ -100,9 +101,7 @@ class Services:
     def catalogue(self) -> PriceCatalogue:
         with self._lock:
             if self._catalogue is None:
-                self._catalogue = PriceCatalogue(
-                    self.settings.prices, data_dir=self.settings.data_dir
-                )
+                self._catalogue = PriceCatalogue.for_settings(self.settings)
             return self._catalogue
 
     @property
@@ -154,6 +153,14 @@ class Workspace:
     def setting(self, key: str, default: Any = None) -> Any:
         value = self.store.get_setting(self.org_id, key)
         return default if value is None else value
+
+    def cost_terms(self) -> CostSettings:
+        """``cost:`` from modelsure.yaml, with what was saved in the app on top."""
+        saved = self.setting(COST_SETTING, {})
+        if not saved:
+            return self.settings.cost
+        merged = {**self.settings.cost.model_dump(), **saved}
+        return CostSettings.model_validate(merged)
 
     # ---- workloads and their cost ------------------------------------------------------
 
@@ -209,11 +216,35 @@ class Workspace:
                 share_of_spend_pct=round(100 * cost / total, 1) if total else 0.0,
             )
             data["monthly_volume"] = self.monthly_volume(row["id"])
+            data["baseline_retires_on"] = self.retires_on(row)
             data["source_id"] = data["source_id"] or ""
             data["baseline_contender_id"] = data["baseline_contender_id"] or ""
             data["current_bench_id"] = data["current_bench_id"] or ""
             out.append(data)
         return out
+
+    def retires_on(self, workload: Row) -> str | None:
+        """When the workload's current model retires where it runs (ISO date), or None.
+
+        The host comes from the model's spelling or the provider its traffic recorded, so a model
+        that Azure retires later than OpenAI shows the right day. A model already retired keeps
+        its date: it is never shown as fine.
+        """
+        feed = self.services.feed
+        model = self.baseline_model(workload)
+        if feed is None or not model:
+            return None
+        resolution = feed.resolve(model)
+        if resolution.model is None:
+            return None
+        host = resolution.host or recorded_host(workload.get("baseline_provider"))
+        dates = [
+            e.date for e in feed.events_for(resolution.model.id, host=host) if e.kind == "retired"
+        ]
+        if dates:
+            return str(min(dates).isoformat())
+        retires = resolution.model.retires_on
+        return str(retires.isoformat()) if retires and host is None else None
 
     def workload(self, workload_id: str) -> Row:
         for row in self.workload_rows:
@@ -250,7 +281,7 @@ class Workspace:
     def endpoint_url(self, endpoint: str | None) -> str | None:
         try:
             return self.settings.endpoint(endpoint).base_url
-        except Exception:
+        except ConfigError:
             return endpoint if endpoint and "://" in endpoint else None
 
     def contender_contract(self, row: Row) -> dict[str, Any]:
@@ -309,8 +340,12 @@ class Workspace:
 
     def provider_key_present(self) -> bool:
         """Whether some configured endpoint can be called: its key is set, or it needs none."""
-        endpoints = self.settings.endpoints or [self.settings.endpoint(None)]
+        endpoints = self.settings.endpoints  # none configured: nothing can be called
         return any(not e.api_key_env or os.environ.get(e.api_key_env) for e in endpoints)
+
+
+#: Org setting for cost terms saved in the app: ``cloud_commits``, ``provider_discounts_pct``.
+COST_SETTING = "cost_terms"
 
 
 def require(condition: bool, message: str) -> None:

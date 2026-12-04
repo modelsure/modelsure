@@ -14,7 +14,7 @@ uv sync                                   # install the package and its tools
 uv run modelsure --help                   # every command, in one list
 ```
 
-Bring in past traffic. ModelSure reads its own format, OpenAI request/response pairs and LiteLLM logs, as JSON or JSON Lines (gzip is fine), and works out the format itself:
+Bring in past traffic. `modelsure import` takes a file, a folder, a glob (`'logs/*.jsonl.gz'`) or a bucket prefix (`s3://bucket/litellm/`, `gs://bucket/logs/`, with the `s3` or `gcs` extra), reads JSON, JSON Lines and CSV (gzipped or not) and works out the format itself. Formats: `native`, `openai`, `litellm` (bucket and `generic_api` logs), `litellm-spend-logs` (a `LiteLLM_SpendLogs` export), `bedrock` (model invocation logs), and in beta `azure-apim`, `vertex`, `langfuse` and `langsmith`; `--format` picks one. Importing the same file twice stores nothing new, and an import that keeps nothing testable exits with status 1 and says why:
 
 ```bash
 uv run modelsure import traffic.jsonl
@@ -22,35 +22,63 @@ uv run modelsure workloads                # what it found, with volume and spend
 uv run modelsure bench build <workload>   # freeze a benchmark from that workload's traffic
 ```
 
-Tell ModelSure where to call models. Any OpenAI-compatible endpoint works, including a LiteLLM proxy. Put this in `modelsure.yaml` next to where you run the commands:
+Tell ModelSure where to call models. Any OpenAI-compatible endpoint works, including a LiteLLM proxy. Put this in `modelsure.yaml` next to where you run the commands. There is no built-in default: with no endpoint configured, commands that call models stop and say what to add. The first endpoint listed is the default unless one is named `default`; a model listed under another endpoint's `models:` is called there.
 
 ```yaml
 endpoints:
-  - name: default
-    base_url: https://api.openai.com/v1
-    api_key_env: OPENAI_API_KEY           # the key is read from this environment variable
+  - name: gateway
+    base_url: http://localhost:4000/v1
+    api_key_env: LITELLM_API_KEY          # the key is read from this environment variable
+  - name: gpu
+    base_url: http://gpu-box:8000/v1
+    kind: vllm                            # your own servers: unpriced until you say what they cost
+    models: [gemma4:31b]
+    self_hosting: {gpu_usd_per_hour: 4.0, tokens_per_second: 2500}
 budget:
   max_run_usd: 25                         # one comparison never spends more than this
 ```
+
+A self-hosted model costs `gpu_usd_per_hour × 1,000,000 / (3,600 × tokens_per_second)` dollars per million tokens, the same for input and output. Without `self_hosting:` or a price under `prices:` its cost shows as unknown and it is never ranked as cheaper.
 
 Then compare and act on the answer:
 
 ```bash
 uv run modelsure run <workload> --model gpt-5-mini
 uv run modelsure results                  # one line per model tested
+uv run modelsure sign-off <workload> --model gpt-5-mini --by "Head of support" --note "Same answers"
 uv run modelsure export --config litellm/config.yaml   # the config change, as a diff
 ```
+
+`export` changes only the workloads whose answer is Switch: from recorded decisions when there are any, otherwise from the latest answers (and it says so). When two workloads share a model and only one passes, the shared entry stays and the passing workload gets its own entry.
 
 To receive live traffic instead, create a key and start the server:
 
 ```bash
 uv run modelsure keys create --name my-service
-uv run modelsure serve                    # app, API and ingest on http://127.0.0.1:4000
+uv run modelsure serve                    # app and API on :4000, ingest on :4000 and :4318
 ```
 
-Send requests to `/ingest/v1/requests` (the ModelSure SDKs do this for you), OpenTelemetry traces in OTLP JSON to `/ingest/v1/traces`, or LiteLLM logs to `/ingest/v1/litellm`. Only a small share of prompts and answers is kept (5%, at most 200 per workload per day), secrets and personal data are masked before anything is stored, and every request still counts towards volume and spend.
+Send requests to `/ingest/v1/requests` (the ModelSure SDKs do this for you), OpenTelemetry traces to `/ingest/v1/traces` (also answered at `/v1/traces` and `/otlp/v1/traces`, so an OTLP/HTTP exporter pointed at `http://localhost:4318` works unchanged; JSON or protobuf, gzip is fine), or LiteLLM logs to `/ingest/v1/litellm`. Every answer says what happened: `accepted`, `kept_in_full`, `skipped` with a reason for each, also as `X-ModelSure-Accepted`, `X-ModelSure-Kept-In-Full` and `X-ModelSure-Skipped` headers. When self-hosted, requests from the same machine need no key (`ingest.allow_keyless_localhost: false` turns this off); Cloud always needs one.
 
-`modelsure migrate` and `modelsure audit` answer the wider question of which models your code uses and when each is retired.
+Only a small share of prompts and answers is kept (5%, at most 200 per workload per day), secrets and personal data are masked before anything is stored, and every request still counts towards volume and spend. Image, audio and video calls are counted but never kept in full; their workloads say "not supported yet". Workloads are named by `modelsure.workload`, LangChain and LangGraph runs (`traceloop.workflow.name` and the node), LiteLLM `metadata.workload` or tags, or otherwise by a fingerprint of the system prompt and tools; `workloads.group_by: ["tags.tenant_id"]` splits them further.
+
+### What is masked
+
+The same rules run in both SDKs and on the server (`src/modelsure/sdk/scrub.py` lists them; `sdk/test-vectors/scrub.json` proves they agree). The server writes numbered placeholders such as `<EMAIL_1>`, so a conversation still reads coherently.
+
+| Category (`ingest.mask`) | Default | What is masked |
+| --- | --- | --- |
+| `secrets` | always | Private key blocks, JSON web tokens, `Bearer` tokens, `sk-…` provider keys, payment keys (`sk_live_…`, `rzp_live_…`, `whsec_…`), AWS access key ids, GitHub, Slack, Google API and Hugging Face tokens, ModelSure keys, the value in `password=…` / `"api_key": "…"` / `client_secret: …`, and one-time codes after "OTP" or "verification code" |
+| `payment` | on | Card numbers that pass the Luhn check, CVV and expiry after their labels, bank account numbers after "account number", IBANs that pass their check, UPI ids, IFSC codes |
+| `government_ids` | on | Aadhaar numbers that pass the Verhoeff check, PAN, US social security numbers written `123-45-6789` |
+| `contact` | on | Email addresses; phone numbers with a `+` country code, Indian mobiles, US numbers with separators |
+| `network` | off | IPv4 addresses |
+
+Not masked: names, postal addresses, dates of birth, passport, driving licence and voter ids, other national ids, and anything the table does not describe. Add your own patterns under `ingest.mask_patterns` (for example `employee_id: "EMP-[0-9]{6}"`, written as `<EMPLOYEE_ID_1>`). The SDKs take the same categories: `modelsure.init(scrub_categories=["payment", "contact"])` in Python, `scrubCategories` in TypeScript.
+
+`modelsure migrate` and `modelsure audit` answer the wider question of which models your code uses and when each is retired. For example `modelsure migrate --from gemma4:31b --input traffic.jsonl --only open-weight --host self_hosted --price qwen4-35b-a3b=0.1/0.4`, or `--to qwen4-35b-a3b@gpu` to name the endpoint. `modelsure audit --host azure` uses Azure's retirement dates.
+
+On a machine without internet, copy a signed `models.json` and `models.json.sig` across and run `modelsure feed import models.json`, or set `MODELSURE_FEED=file:///path/to/models.json`; `modelsure feed status` shows which copy is in use. `modelsure sources` lists where requests came from; `modelsure purge <workload>` and `modelsure org purge` delete data after asking.
 
 ## Settings
 
@@ -64,7 +92,7 @@ Defaults suit one machine. Change them in `modelsure.yaml` or with environment v
 | `MODELSURE_MODE` | `all` | What `modelsure serve` runs: `all`, `api`, `ingest` or `worker` |
 | `MODELSURE_SERVER__HOST`, `__PORT`, `__INGEST_PORT` | `127.0.0.1`, `4000`, `4318` | Where to listen |
 | `MODELSURE_INGEST__RETENTION_DAYS` | `30` | Days request text is kept (1, 7, 14, 30, 60 or 90; 0 deletes it once a benchmark is built) |
-| `MODELSURE_WORKER__SHUTDOWN_GRACE_S` | `30` | How long running jobs and requests get to finish on shutdown |
+| `MODELSURE_WORKER__SHUTDOWN_GRACE_S` | `8` | How long running jobs and requests get to finish on shutdown; an unfinished job goes back to the queue and starts again |
 
 Install extras with `uv sync --extra postgres --extra s3` (or `pip install 'modelsure[postgres,gcs]'`). Run `modelsure db upgrade` before starting a new version; it is safe to run repeatedly and from several places at once. Every server answers `GET /healthz`, and every mode stops cleanly on SIGTERM. See `src/modelsure/config.py` for the full list.
 

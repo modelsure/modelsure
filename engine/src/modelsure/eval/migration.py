@@ -9,16 +9,26 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import socket
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from modelsure import __version__
-from modelsure.actions import ActionError, add_contender, request_benchmark, request_run
-from modelsure.config import Settings, load_settings
+from modelsure.actions import (
+    ActionError,
+    add_contender,
+    model_notes,
+    request_benchmark,
+    request_run,
+)
+from modelsure.audit.migrate import NothingFinished
+from modelsure.config import ConfigError, Settings, load_settings
 from modelsure.contract import run_to_contract
 from modelsure.eval import load_engine
 from modelsure.ingest.service import IngestService
 from modelsure.providers import PriceCatalogue
-from modelsure.report import ANSWERS, RESULT_HEADERS, result_rows, table
+from modelsure.report import ANSWERS, RESULT_HEADERS, RESULT_RIGHT, result_rows, table
 from modelsure.store import DEFAULT_ORG, Row, Store
 from modelsure.worker import JobQueue, Worker, estimate_run
 from modelsure.worker.jobs import JobContext
@@ -35,25 +45,43 @@ def run(
     detail: bool,
     as_json: bool,
     settings: Settings | None = None,
+    owner: str | None = None,
+    endpoint: str | None = None,
 ) -> str:
-    """Store, freeze, compare and report. Returns the text (or JSON) to print."""
+    """Store, freeze, compare and report. Returns the text (or JSON) to print.
+
+    ``settings`` are the command's own (its ``--config`` and ``--data-dir``); ``owner`` pins the
+    jobs to this process so a server sharing the data folder never runs them with other settings.
+    ``endpoint`` is where models without ``@endpoint`` in their name are called. Raises
+    :class:`NothingFinished` when no comparison finished.
+    """
     settings = settings or load_settings()
+    owner = owner or f"cli:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
     store = Store.open(settings)
     try:
-        return _run(store, settings, plan, detail=detail, as_json=as_json)
+        return _run(
+            store, settings, plan, detail=detail, as_json=as_json, owner=owner, endpoint=endpoint
+        )
     finally:
         store.close()
 
 
-def _drain(store: Store, settings: Settings, catalogue: PriceCatalogue) -> None:
-    asyncio.run(Worker(store, settings, catalogue=catalogue).run_until_idle())
+def _drain(store: Store, settings: Settings, catalogue: PriceCatalogue, owner: str) -> None:
+    asyncio.run(Worker(store, settings, catalogue=catalogue, owner=owner).run_until_idle())
 
 
 def _run(
-    store: Store, settings: Settings, plan: MigrationPlan, *, detail: bool, as_json: bool
+    store: Store,
+    settings: Settings,
+    plan: MigrationPlan,
+    *,
+    detail: bool,
+    as_json: bool,
+    owner: str,
+    endpoint: str | None,
 ) -> str:
     org = DEFAULT_ORG
-    catalogue = PriceCatalogue(settings.prices, data_dir=settings.data_dir)
+    catalogue = PriceCatalogue.for_settings(settings)
     queue = JobQueue(store)
     notes: list[str] = []
 
@@ -68,8 +96,8 @@ def _run(
         if workload_id is None:
             notes.append(f"{workload.name}: these requests were already stored; reusing them.")
             workload_id = workload.name
-        job_id = request_benchmark(store, org, workload_id, len(records))
-        _drain(store, settings, catalogue)
+        job_id = request_benchmark(store, org, workload_id, len(records), owner=owner)
+        _drain(store, settings, catalogue, owner)
         job = queue.get(job_id) or {}
         if job.get("state") != "done":
             notes.append(f"{workload.name}: no benchmark ({job.get('error') or 'unknown error'}).")
@@ -80,9 +108,12 @@ def _run(
 
     contenders: list[Row] = []
     for candidate in plan.candidates:
+        model, _, named = candidate.model.partition("@")
+        where = named or endpoint
         try:
-            contenders.append(add_contender(store, settings, catalogue, org, candidate.model))
-        except ActionError as error:
+            notes.extend(f"{model}: {n}" for n in model_notes(settings, catalogue, model, where))
+            contenders.append(add_contender(store, settings, catalogue, org, model, endpoint=where))
+        except (ActionError, ConfigError) as error:
             notes.append(f"{candidate.model}: not tested. {error}")
 
     budget = settings.budget.max_run_usd
@@ -108,8 +139,9 @@ def _run(
             run_id, _ = request_run(
                 store, org, bench["id"], contender["id"], allow_over_budget=True,
                 engine=settings.engine, engine_version=__version__, trigger="migrate",
+                owner=owner,
             )  # fmt: skip
-            _drain(store, settings, catalogue)
+            _drain(store, settings, catalogue, owner)
             row = store.get_run(org, run_id) or {}
             spent += float(row.get("cost_usd") or 0.0)
             if row.get("state") == "done":
@@ -120,7 +152,7 @@ def _run(
                 )
 
     if as_json:
-        return json.dumps(
+        output = json.dumps(
             {
                 "schema": SCHEMA,
                 "from_model": plan.from_model,
@@ -132,7 +164,11 @@ def _run(
             },
             indent=2,
         )
-    return _text(finished, notes, spent, detail=detail)
+    else:
+        output = _text(finished, notes, spent, detail=detail)
+    if not finished:
+        raise NothingFinished(output)
+    return output
 
 
 def _text(finished: list[tuple[str, Row]], notes: list[str], spent: float, *, detail: bool) -> str:
@@ -141,7 +177,7 @@ def _text(finished: list[tuple[str, Row]], notes: list[str], spent: float, *, de
         pairs: list[tuple[str, dict[str, Any]]] = [
             (w, {**r["result"], "contender_id": r["contender_id"]}) for w, r in finished
         ]
-        lines.append(table(RESULT_HEADERS, result_rows(pairs), right=(6,)))
+        lines.append(table(RESULT_HEADERS, result_rows(pairs), right=RESULT_RIGHT))
         if detail:
             lines.append("")
             for workload, result in pairs:

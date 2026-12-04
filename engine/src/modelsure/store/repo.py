@@ -26,6 +26,7 @@ from sqlalchemy import (
     func,
     insert,
     select,
+    true,
     update,
 )
 from sqlalchemy.exc import IntegrityError
@@ -390,6 +391,118 @@ class Store:
         result["model"] = top.model if top else None
         result["provider"] = top.provider if top else None
         return result
+
+    def merge_workload(self, org_id: str, source_id: str, into_id: str) -> int:
+        """Move every request of workload ``source_id`` into ``into_id``; returns how many.
+
+        The emptied workload is removed when no benchmark was built from it, so its history
+        stays readable if one was.
+        """
+        w, r = t.workloads.c, t.requests.c
+        with self.tx() as conn:
+            moved = conn.execute(
+                update(t.requests)
+                .where(r.org_id == org_id, r.workload_id == source_id)
+                .values(workload_id=into_id)
+            ).rowcount
+            built = conn.execute(
+                select(func.count()).where(
+                    t.benchmarks.c.org_id == org_id, t.benchmarks.c.workload_id == source_id
+                )
+            ).scalar_one()
+            if not built:
+                conn.execute(
+                    t.capture_counters.delete().where(
+                        t.capture_counters.c.org_id == org_id,
+                        t.capture_counters.c.workload_id == source_id,
+                    )
+                )
+                conn.execute(t.workloads.delete().where(w.org_id == org_id, w.id == source_id))
+        return int(moved)
+
+    def purge_workload(self, org_id: str, workload_id: str) -> Row:
+        """Delete a workload and everything made from it: requests and their text, benchmarks,
+        runs, labels and the files they point at. The audit log is kept (it holds no request
+        text). Returns counts of what was deleted.
+        """
+        bench_ids = [b["id"] for b in self.list_benchmarks(org_id, workload_id)]
+        return self._purge(org_id, [workload_id], bench_ids, whole_org=False)
+
+    def purge_org(self, org_id: str) -> Row:
+        """Delete every request, workload, benchmark, run, label, decision, key, source and
+        setting of an organisation, with their files. The organisation itself and its audit log
+        stay, so the deletion is on record.
+        """
+        workload_ids = [w["id"] for w in self.list_workloads(org_id)]
+        bench_ids = [b["id"] for b in self.list_benchmarks(org_id)]
+        return self._purge(org_id, workload_ids, bench_ids, whole_org=True)
+
+    def _purge(
+        self, org_id: str, workload_ids: list[str], bench_ids: list[str], *, whole_org: bool
+    ) -> Row:
+        r, b, runs = t.requests.c, t.benchmarks.c, t.runs.c
+        with self.tx() as conn:
+            run_rows = _rows(
+                conn.execute(
+                    select(runs.id, runs.outputs_blob_ref).where(
+                        runs.org_id == org_id, runs.benchmark_id.in_(bench_ids)
+                    )
+                )
+            )
+            run_ids = [row["id"] for row in run_rows]
+            in_scope = r.workload_id.in_(workload_ids) if not whole_org else true()
+            request_refs = list(
+                conn.execute(
+                    select(r.blob_ref).where(r.org_id == org_id, in_scope, r.blob_ref.is_not(None))
+                ).scalars()
+            )
+            bench_refs = list(
+                conn.execute(
+                    select(b.blob_ref).where(b.org_id == org_id, b.id.in_(bench_ids))
+                ).scalars()
+            )
+            counts = {
+                "requests": conn.execute(
+                    t.requests.delete().where(r.org_id == org_id, in_scope)
+                ).rowcount,
+                "runs": len(run_ids),
+                "benchmarks": len(bench_ids),
+                "workloads": len(workload_ids),
+            }
+            conn.execute(t.case_results.delete().where(t.case_results.c.run_id.in_(run_ids)))
+            conn.execute(t.runs.delete().where(runs.id.in_(run_ids)))
+            conn.execute(
+                t.labels.delete().where(
+                    t.labels.c.org_id == org_id, t.labels.c.benchmark_id.in_(bench_ids)
+                )
+            )
+            conn.execute(
+                t.cases.delete().where(
+                    t.cases.c.org_id == org_id, t.cases.c.benchmark_id.in_(bench_ids)
+                )
+            )
+            conn.execute(t.benchmarks.delete().where(b.org_id == org_id, b.id.in_(bench_ids)))
+            conn.execute(
+                t.capture_counters.delete().where(
+                    t.capture_counters.c.org_id == org_id,
+                    t.capture_counters.c.workload_id.in_(workload_ids),
+                )
+            )
+            conn.execute(
+                t.workloads.delete().where(
+                    t.workloads.c.org_id == org_id, t.workloads.c.id.in_(workload_ids)
+                )
+            )
+            if whole_org:
+                for table in (t.jobs, t.sign_offs, t.contenders, t.settings, t.ingest_keys):
+                    conn.execute(table.delete().where(table.c.org_id == org_id))
+                conn.execute(t.sources.delete().where(t.sources.c.org_id == org_id))
+        # Rows first, files second: a crash in between leaves orphaned files, never a row
+        # pointing at nothing.
+        for ref in [*request_refs, *bench_refs, *(row["outputs_blob_ref"] for row in run_rows)]:
+            if ref:
+                self.blobs.delete(ref)
+        return counts
 
     # ---- requests and bodies ------------------------------------------------------------
 

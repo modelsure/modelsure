@@ -30,7 +30,7 @@ def test_each_dated_change_is_a_finding_soonest_first(project: Path, feed: Feed)
     ]
     assert found == [
         ("o3", "charts/app/values.yaml", "retires", "2026-12-11", 6),
-        ("gemini-3.6-flash", "litellm_config.yaml", "price_change", "2027-01-01", 27),
+        # vertex_ai/ in the LiteLLM config: the Gemini API's price change does not apply there.
         ("gemini-3.6-flash", "web/src/ai.ts", "price_change", "2027-01-01", 27),
         ("anthropic.claude-opus-4-1-20250805-v1:0", "infra/main.tf", "retires", "2027-01-08", 34),
         ("gpt-4.1-mini-2025-04-14", ".env", "retires", "2027-01-14", 40),
@@ -97,6 +97,7 @@ def test_json_has_the_documented_shape(project: Path, feed: Feed) -> None:
         "on": "2027-01-14",
         "days_left": 40,
         "where": ["provider_api"],
+        "host": None,
         "replacements": ["gpt-6-luna"],
         "replacement_families": ["gpt-6"],
         "price": None,
@@ -129,7 +130,7 @@ def test_the_table_is_aligned_and_ends_with_the_next_command(project: Path, feed
     for column in ("where", "what happens", "when"):
         start = header.index(column)
         assert all(row[start - 2 : start] == "  " and row[start] != " " for row in rows[1:])
-    row = r"^gemini-3\.6-flash +litellm_config\.yaml:4 +price changes +2027-01-01 +27  gemini-4-hy"
+    row = r"^gemini-3\.6-flash +web/src/ai\.ts:1 +price changes +2027-01-01 +27  gemini-4-hy"
     assert re.search(row, text, re.M)
     assert "retires on Vertex AI" in text
     assert text.endswith(

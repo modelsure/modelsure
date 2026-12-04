@@ -2,6 +2,7 @@
 // bundle: named parts, each hashed with SHA-256 (Web Crypto), and a manifest of those hashes. Factual evidence the
 // customer's risk team owns; it never claims to certify anything.
 import type { Bench, Contender, SignOff, Snapshot, Workload } from '@fixtures/types';
+import { runCostPct } from './format';
 import { sha256Hex } from './signoff';
 
 export const RECORD_TITLE = 'Model Change Validation Record';
@@ -56,7 +57,7 @@ export function recordParts(i: ValidationRecordInput): Record<string, unknown> {
       answer: m.verdict, closest_option: m.least_bad,
       ...(r ? {
         test_cases: r.n, quality_points: r.quality_diff_pts, likely_range: [r.ci_low, r.ci_high], range_level: r.ci_level,
-        cost_change_pct: r.cost_delta_pct,
+        cost_change_pct: runCostPct(r),
         ...(r.latency ? { speed: { ...r.latency, speed_limit_first_word_ms: w?.latency_slo_ttft_ms ?? null, speed_limit_whole_ms: w?.latency_slo_total_ms ?? null } } : {}),
         ...(r.quota_check ? { rate_limit_check: r.quota_check } : {}),
         ...(r.token_ratio_vs_baseline != null ? { token_ratio_vs_current: r.token_ratio_vs_baseline } : {}),

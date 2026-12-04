@@ -5,7 +5,7 @@ import { Interval } from '../../components/Interval';
 import { Pct } from '../../components/Pct';
 import { PlainResult } from '../../components/PlainResult';
 import { Term } from '../../components/Term';
-import { MINUS, fmtCount, fmtDateTime, fmtDollars, fmtLevel, plural } from '../../lib/format';
+import { MINUS, fmtCount, fmtDateTime, fmtDollars, fmtLevel, plural, runCostPct } from '../../lib/format';
 import { sharedScale } from '../../lib/scale';
 import { toMatrix } from '../../lib/href';
 import { cellPlainInput, earlyStop, failureList, type CellData } from './model';
@@ -45,7 +45,7 @@ export function CellSummary({ cell, sampled, actions }: { cell: CellData; sample
               scale={sharedScale([run], [run.margin_pts])} margin={run.margin_pts}
               noise={[bench.noise_floor.ci95_low, bench.noise_floor.ci95_high]} />
             <span className="cell-sum-num"><Interval point={run.quality_diff_pts} low={run.ci_low} high={run.ci_high} /> <span className="subtle">quality points vs your current model, likely range at {fmtLevel(run.ci_level)}</span></span>
-            <span className="cell-sum-num">cost <Pct value={run.cost_delta_pct} /></span>
+            <span className="cell-sum-num">cost <Pct value={runCostPct(run)} /></span>
           </div>
           <p className="cell-sum-key">
             Bar: the centre is your current model, dashed is the allowed drop {MINUS}{run.margin_pts}, shaded is normal run-to-run variation.

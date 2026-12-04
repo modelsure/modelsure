@@ -18,11 +18,13 @@ import { resolve, type InitOptions } from "./config.js";
 import { instrument } from "./instrument.js";
 import { ModelSureSpanProcessor } from "./otel.js";
 import { currentRuntime, install, Runtime } from "./runtime.js";
+import type { Status } from "./transport.js";
 
 export type { InitOptions, TransportOptions } from "./config.js";
 export type { WrapOptions } from "./instrument.js";
 export type { WireRequest } from "./record.js";
 export type { Scrubber } from "./scrub.js";
+export type { Status } from "./transport.js";
 export { ModelSureSpanProcessor, type SpanLike } from "./otel.js";
 export { Runtime } from "./runtime.js";
 export { scrubText } from "./scrub.js";
@@ -34,7 +36,7 @@ let exitHookAdded = false;
 /**
  * Start sending copies of model calls to ModelSure. Call once, at startup.
  *
- * In Node it also patches the installed `openai` and `@anthropic-ai/sdk` client classes, in the
+ * In Node it also patches the installed `openai`, `@anthropic-ai/sdk` and `@google/genai` client classes, in the
  * background; `wrap(client)` covers a client for certain, in any runtime and in bundled apps. With
  * an OpenTelemetry 1.x tracer provider registered, it adds `ModelSureSpanProcessor` to it; with
  * 2.x, pass `new ModelSureSpanProcessor()` in your provider's `spanProcessors`. It never changes
@@ -67,6 +69,14 @@ export function init(options: InitOptions = {}): Runtime | undefined {
 /** Send everything captured so far. Resolves `true` if it all went out within `timeoutMs`. */
 export function flush(timeoutMs = 5_000): Promise<boolean> {
   return currentRuntime()?.flush(timeoutMs) ?? Promise.resolve(true);
+}
+
+/**
+ * What the SDK has done so far: calls sent, dropped and waiting, and, if any were dropped, why, as
+ * a plain sentence with the fix. All zeros before `init()`.
+ */
+export function status(): Status {
+  return currentRuntime()?.status() ?? { sent: 0, dropped: 0, queued: 0, lastError: undefined };
 }
 
 /** Send what is queued, then stop. Calls after this are not captured until `init()` again. */

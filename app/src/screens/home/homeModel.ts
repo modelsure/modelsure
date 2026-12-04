@@ -5,7 +5,7 @@ import type {
   CaptureSettings, ChangeItem, CostOptimizationHint, Dashboard, DashboardSeries, EvalBudget, LiveState, NeedsYouItem, PostSwitchVerification,
   SignOff, Snapshot, Workload, WorkloadStatus,
 } from '@fixtures/types';
-import { fmtCount, fmtDate, fmtDollars, fmtMonth, fmtRate } from '../../lib/format';
+import { fmtCount, fmtDate, fmtDollars, fmtMonth, fmtRate, runCostPct } from '../../lib/format';
 import {
   cellKey, toCell, toCost, toLive, toMatrix, toReview, toSettings, toSignOff, toSources, toWorkload,
 } from '../../lib/href';
@@ -292,7 +292,7 @@ export function homeV4(d: Dashboard, snapshot: Snapshot, workloads: Workload[], 
     if (w && run) {
       const f = speedFlagShort(run, w);
       if (f && s.kind !== 'decided') flags.set(s.workload_id, f);
-      if (run.latency) costSpeedM.set(s.workload_id, costSpeed(run.cost_delta_pct, run.latency, w));
+      if (run.latency) costSpeedM.set(s.workload_id, costSpeed(runCostPct(run), run.latency, w));
     }
     const so = s.sign_off_id ? signOffs.find((x) => x.id === s.sign_off_id) : undefined;
     // The move's own check when the data has one (docs/13 §2.5), else the decision's roll-up.

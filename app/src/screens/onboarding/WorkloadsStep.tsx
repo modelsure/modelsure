@@ -9,6 +9,7 @@ import { ErrorLine, EmptyState } from '../../components/EmptyState';
 import { SkeletonRows } from '../../components/SkeletonRows';
 import { fmtCount, plural } from '../../lib/format';
 import { toWelcome } from '../../lib/href';
+import { notTestable } from '../../lib/modality';
 import { errorText, type StepProps } from './types';
 import css from './onboarding.module.css';
 
@@ -19,9 +20,9 @@ function Example({ caseId }: { caseId: string }) {
   return (
     <div>
       {c.data!.messages.map((m, i) => (
-        <p key={i} className={css.message}><span className={css.role}>{m.role === 'user' ? 'User' : m.role === 'assistant' ? 'Assistant' : 'Tool'}</span>{m.content}</p>
+        <p key={i} className={css.message}><span className={css.role}>{m.role === 'user' ? 'User' : m.role === 'assistant' ? 'Assistant' : 'Tool'}</span><span className={css.messageText} dir="auto">{m.content}</span></p>
       ))}
-      <p className={css.message}><span className={css.role}>Your current model answered</span>{c.data!.baseline.output}</p>
+      <p className={css.message}><span className={css.role}>Your current model answered</span><span className={css.messageText} dir="auto">{c.data!.baseline.output}</span></p>
     </div>
   );
 }
@@ -54,7 +55,7 @@ export function WorkloadsStep({ o, go }: StepProps) {
     const C = new Map(data.data.contenders.map((c) => [c.id, c.label]));
     return o.workloads_found.map((f) => {
       const w = W.get(f.workload_id);
-      return { ...f, current: w ? C.get(w.baseline_contender_id) ?? w.baseline_contender_id : '', share: w?.share_of_spend_pct ?? null };
+      return { ...f, current: w ? C.get(w.baseline_contender_id) ?? w.baseline_contender_id : '', share: w?.share_of_spend_pct ?? null, unsupported: w ? notTestable(w) : null };
     });
   }, [data.data, o.workloads_found]);
 
@@ -68,7 +69,7 @@ export function WorkloadsStep({ o, go }: StepProps) {
     );
   }
 
-  const kept = rows.filter((r) => !ignored.has(r.workload_id));
+  const kept = rows.filter((r) => !ignored.has(r.workload_id) && !r.unsupported);
   const next = async () => {
     setBusy(true);
     try {
@@ -101,7 +102,7 @@ export function WorkloadsStep({ o, go }: StepProps) {
               </thead>
               <tbody>
                 {rows.map((r) => {
-                  const off = ignored.has(r.workload_id);
+                  const off = ignored.has(r.workload_id) || !!r.unsupported;
                   return (
                     <Fragment key={r.workload_id}>
                     <tr className={`${css.mainRow} ${off ? css.ignored : ''}`}>
@@ -113,12 +114,12 @@ export function WorkloadsStep({ o, go }: StepProps) {
                       <td className="num">{r.share === null ? '' : `${Math.round(r.share)}%`}</td>
                       <td className="num">{fmtCount(r.requests)}</td>
                       <td>
-                        <input type="checkbox" checked={off} aria-label={`Ignore ${r.workload_id}`}
+                        <input type="checkbox" checked={off} disabled={!!r.unsupported} aria-label={`Ignore ${r.workload_id}`}
                           onChange={(e) => setIgnored((s) => { const n = new Set(s); if (e.target.checked) n.add(r.workload_id); else n.delete(r.workload_id); return n; })} />
                       </td>
                     </tr>
                     <tr className={off ? css.ignored : undefined}>
-                      <td colSpan={5} className={css.exampleCell}><ExampleToggle caseId={r.example_case_id} /></td>
+                      <td colSpan={5} className={css.exampleCell}>{r.unsupported ? <p className={css.hint}>{r.unsupported}</p> : <ExampleToggle caseId={r.example_case_id} />}</td>
                     </tr>
                     </Fragment>
                   );

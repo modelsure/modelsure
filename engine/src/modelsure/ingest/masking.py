@@ -1,86 +1,71 @@
-"""Secret masking, applied to every request before anything is written.
+"""Masking, applied to every request before anything is written.
 
-Masking replaces each distinct secret with a typed placeholder (``<EMAIL_1>``, ``<API_KEY_2>``)
-that stays the same within one request. A replayed conversation therefore still reads
-coherently ("send it to <EMAIL_1>") while the value itself never reaches disk.
+The rules are the SDKs' own table (:data:`modelsure.sdk.scrub.RULES`), so a request is masked
+the same way whichever lane it arrived by; the shared vectors in ``sdk/test-vectors/scrub.json``
+prove it. Where the SDKs write a label (``[redacted:email]``), the server writes a numbered
+placeholder (``<EMAIL_1>``) that stays the same within one request. A replayed conversation
+therefore still reads coherently ("send it to <EMAIL_1>") while the value never reaches disk.
 
-The patterns are deliberately conservative: a missed secret is bad, but so is mangling ordinary
-numbers and words into placeholders, which would change what the models are tested on.
+Secrets are always masked. Which other categories are masked, and any patterns of your own, come
+from ``ingest.mask`` and ``ingest.mask_patterns`` in ``modelsure.yaml``.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-
-@dataclass(frozen=True)
-class _Pattern:
-    kind: str
-    regex: re.Pattern[str]
-    accept: Callable[[str], bool] = lambda _: True
+from modelsure.sdk.scrub import Rule, apply_rule, rules_for
 
 
-def _luhn_ok(candidate: str) -> bool:
-    digits = [int(c) for c in candidate if c.isdigit()]
-    if not 13 <= len(digits) <= 19:
-        return False
-    total = 0
-    for index, digit in enumerate(reversed(digits)):
-        if index % 2 == 1:
-            digit *= 2
-            if digit > 9:
-                digit -= 9
-        total += digit
-    return total % 10 == 0
+class MaskingError(ValueError):
+    """A masking setting cannot be used. The message names it."""
 
 
-# Order matters: specific key formats first, so a provider key is not half-eaten by a generic rule.
-_PATTERNS: tuple[_Pattern, ...] = (
-    _Pattern(
-        "PRIVATE_KEY",
-        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----"),
-    ),
-    _Pattern("API_KEY", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}")),
-    _Pattern("API_KEY", re.compile(r"\bsk-(?:proj-|svcacct-|or-v1-)?[A-Za-z0-9_\-]{20,}")),
-    _Pattern("API_KEY", re.compile(r"\bmsk_[a-z]{3}_[A-Za-z0-9]{16,}")),
-    _Pattern("API_KEY", re.compile(r"\b[rsp]k_(?:live|test)_[A-Za-z0-9]{16,}")),
-    _Pattern("API_KEY", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}")),
-    _Pattern("API_KEY", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}")),
-    _Pattern("API_KEY", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{40,}")),
-    _Pattern("API_KEY", re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{10,}")),
-    _Pattern("API_KEY", re.compile(r"\bhf_[A-Za-z0-9]{30,}")),
-    _Pattern("AWS_KEY", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    _Pattern(
-        "AWS_SECRET",
-        re.compile(r"(?i)(?<=aws_secret_access_key)[\s\"':=]+[A-Za-z0-9/+=]{40}\b"),
-    ),
-    _Pattern(
-        "TOKEN", re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]+")
-    ),
-    _Pattern("TOKEN", re.compile(r"(?i)(?<=bearer )[A-Za-z0-9\-._~+/]{16,}=*")),
-    _Pattern(
-        "PASSWORD",
-        re.compile(r"(?i)(?<=password)[\"']?\s*[:=]\s*[\"']?[^\s\"',;]{6,}"),
-    ),
-    _Pattern("EMAIL", re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")),
-    _Pattern("CARD", re.compile(r"\b(?:\d[ \-]?){12,18}\d\b"), _luhn_ok),
-)
+def custom_rules(patterns: Mapping[str, str]) -> tuple[Rule, ...]:
+    """Rules from ``ingest.mask_patterns``: a name and a regular expression each."""
+    rules: list[Rule] = []
+    for name, pattern in patterns.items():
+        label = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "custom"
+        try:
+            compiled = re.compile(pattern)
+        except re.error as error:
+            raise MaskingError(
+                f"ingest.mask_patterns.{name} is not a valid regular expression: {error}."
+            ) from None
+        rules.append(Rule(f"custom-{label}", "custom", compiled, f"[redacted:{label}]"))
+    return tuple(rules)
+
+
+def build_rules(
+    categories: Collection[str] | None = None, patterns: Mapping[str, str] | None = None
+) -> tuple[Rule, ...]:
+    """The built-in rules for ``categories`` (secrets always), then the custom ones."""
+    try:
+        built_in = rules_for(categories)
+    except ValueError as error:
+        raise MaskingError(f"ingest.mask: {error}") from None
+    return built_in + custom_rules(patterns or {})
+
+
+_DEFAULT_RULES = build_rules()
+_PLACEHOLDER = re.compile(r"^<[A-Z][A-Z0-9_]*_[0-9]+>$")
 
 
 @dataclass
 class Masker:
     """Masks one request. Create a new one per request so placeholders restart at 1."""
 
+    rules: Sequence[Rule] = _DEFAULT_RULES
     seen: dict[str, str] = field(default_factory=dict)
     counts: dict[str, int] = field(default_factory=dict)
 
     def mask_text(self, text: str) -> str:
-        for pattern in _PATTERNS:
-            text = pattern.regex.sub(partial(self._replace, pattern), text)
+        for rule in self.rules:
+            text = apply_rule(rule, text, partial(self._placeholder, rule))
         return text
 
     def mask(self, value: Any) -> Any:
@@ -99,24 +84,17 @@ class Masker:
     def masked_count(self) -> int:
         return sum(self.counts.values())
 
-    def _replace(self, pattern: _Pattern, match: re.Match[str]) -> str:
-        found = match.group(0)
-        if not pattern.accept(found):
-            return found
-        stripped = found.strip()
-        # Keep the separator in look-behind patterns ("password: secret" -> "password: <...>").
-        lead = found[: len(found) - len(found.lstrip(" \"':="))]
-        secret = stripped.lstrip("\"':= ")
-        if secret.startswith("<") and secret.endswith(">"):
-            return found
+    def _placeholder(self, rule: Rule, secret: str) -> str:
+        if _PLACEHOLDER.match(secret):
+            return secret  # Already masked, by this server or an earlier pass.
         placeholder = self.seen.get(secret)
         if placeholder is None:
-            self.counts[pattern.kind] = self.counts.get(pattern.kind, 0) + 1
-            placeholder = f"<{pattern.kind}_{self.counts[pattern.kind]}>"
+            self.counts[rule.kind] = self.counts.get(rule.kind, 0) + 1
+            placeholder = f"<{rule.kind}_{self.counts[rule.kind]}>"
             self.seen[secret] = placeholder
-        return f"{lead}{placeholder}"
+        return placeholder
 
 
 def mask_value(value: Any) -> Any:
-    """Mask one standalone value with a fresh :class:`Masker`."""
+    """Mask one standalone value with a fresh :class:`Masker` and the default rules."""
     return Masker().mask(value)

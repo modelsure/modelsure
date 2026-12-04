@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import datetime as dt
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from modelsure.feed import Feed, Model
+from modelsure.feed import Feed, Price
+from modelsure.suggest import Rules, suggest
 
 if TYPE_CHECKING:
     from modelsure.ingest.record import RequestRecord
@@ -29,6 +30,14 @@ SOURCES = ("langfuse", "langsmith", "litellm-s3")
 
 class MigrateError(Exception):
     """An expected failure. The message says what happened and what to do next."""
+
+
+class NothingFinished(MigrateError):
+    """No comparison finished. ``output`` is still worth printing: it says why for each model."""
+
+    def __init__(self, output: str) -> None:
+        super().__init__(output)
+        self.output = output
 
 
 class EngineUnavailable(MigrateError):
@@ -137,82 +146,31 @@ def read_traffic(
     return total, workloads, skipped
 
 
-def suggest_candidates(feed: Feed, from_model: str, *, limit: int = 3) -> list[Candidate]:
+def suggest_candidates(
+    feed: Feed, from_model: str, *, limit: int = 3, rules: Rules | None = None
+) -> list[Candidate]:
     """Up to `limit` models worth testing instead of `from_model`, from the feed alone.
 
-    In order: the replacement the provider names (or else the newest model of the same maker and
-    tier), the closest cheaper model from another maker, and an open-weight model. Models that
-    retire within 90 days are never suggested. Whether an endpoint serves them is checked when the
-    run starts.
+    The choice is :func:`modelsure.suggest.suggest`, shared with the API, so `migrate` and the app
+    suggest the same models. Whether an endpoint serves them is checked when the run starts.
     """
-    current = feed.find(from_model)
-    if current is None:
-        return []
-
-    def usable(m: Model) -> bool:
-        return (
-            m.id != current.id
-            and m.status == "ga"
-            and m.retires_on is None
-            and m.prices is not None
+    return [
+        Candidate(
+            s.model,
+            _SHORT_REASONS[s.group]
+            if s.price or s.group != "open_weight"
+            else "open weight, cost unknown",
         )
+        for s in suggest(feed, [from_model], rules=rules, limit=limit)
+    ]
 
-    picks: list[Candidate] = []
-    chosen: set[str] = set()
 
-    def take(models: Iterable[Model], reason: str, key: Callable[[Model], Any]) -> None:
-        pool = [m for m in models if m.id not in chosen]
-        if pool:
-            best = max(pool, key=key)
-            picks.append(Candidate(best.id, reason))
-            chosen.add(best.id)
-
-    named = [m for m in (feed.find(r) for r in current.replacements) if m and usable(m)]
-    if named:
-        picks.append(Candidate(named[0].id, "named replacement"))
-        chosen.add(named[0].id)
-    else:
-        take(
-            (
-                m
-                for m in feed.models
-                if usable(m)
-                and m.provider == current.provider
-                and m.released_on is not None
-                and (current.tier is None or m.tier == current.tier)
-                and (current.released_on is None or m.released_on > current.released_on)
-            ),
-            "newer, same maker",
-            key=lambda m: (m.released_on, m.id),
-        )
-
-    if current.prices is not None:
-        ceiling = _blended(current)
-        take(
-            (
-                m
-                for m in feed.models
-                if usable(m)
-                and not m.open_weight
-                and m.provider != current.provider
-                and m.prices is not None
-                and m.prices.confirmed
-                and _blended(m) < ceiling
-            ),
-            "cheaper",
-            key=lambda m: (m.tier == current.tier, _blended(m), m.id),
-        )
-
-    take(
-        (m for m in feed.models if usable(m) and m.open_weight and m.released_on is not None),
-        "open weight",
-        key=lambda m: (
-            current.prices is None or _blended(m) <= _blended(current),
-            m.released_on,
-            m.id,
-        ),
-    )
-    return picks[:limit]
+_SHORT_REASONS = {
+    "replacement": "named replacement",
+    "newer": "newer, same maker",
+    "cheaper": "cheaper",
+    "open_weight": "open weight",
+}
 
 
 def estimate_cost(
@@ -221,13 +179,23 @@ def estimate_cost(
     models: Sequence[str],
     *,
     today: dt.date | None = None,
+    prices: Mapping[str, tuple[float, float]] | None = None,
 ) -> Estimate:
-    """The list-price cost of sending every test case to every model, with the recorded token
-    counts.
+    """The cost of sending every test case to every model, with the recorded token counts.
+
+    ``prices`` (USD per million input and output tokens, by the name given) win over the feed's
+    list prices; ``model@endpoint`` names are priced as the model.
     """
     total, unpriced = 0.0, []
+    given = {k.lower(): v for k, v in (prices or {}).items()}
     for model in models:
-        price = feed.price(model, today)
+        bare = model.partition("@")[0]
+        typed = given.get(model.lower()) or given.get(bare.lower())
+        price = (
+            Price(input_per_m=typed[0], output_per_m=typed[1], cached_input_per_m=None)
+            if typed
+            else feed.price(bare, today)
+        )
         if price is None:
             unpriced.append(model)
             continue
@@ -245,19 +213,26 @@ def plan_migration(
     to: Sequence[str] = (),
     today: dt.date | None = None,
     max_cases: int = MAX_CASES,
+    rules: Rules | None = None,
+    prices: Mapping[str, tuple[float, float]] | None = None,
 ) -> MigrationPlan:
     """Read the traffic, pick the models and price the run. Makes no network call."""
     total, workloads, skipped = read_traffic(input_path, from_model, feed, max_cases=max_cases)
     if to:
         candidates = [Candidate(m, "your choice") for m in to]
     else:
-        candidates = suggest_candidates(feed, from_model)
+        candidates = suggest_candidates(feed, from_model, rules=rules)
     if not candidates:
+        narrowed = rules is not None and (rules.open_weight_only or rules.hosts)
         raise MigrateError(
-            f"The model feed has no suggestions for {from_model}. "
-            "Name the models to compare with --to, for example --to gpt-6-luna,claude-haiku-5-5."
+            f"The model feed has no suggestions for {from_model}"
+            + (" within the hosts and kinds of model allowed" if narrowed else "")
+            + ". Name the models to compare with --to, for example "
+            "--to gpt-6-luna,claude-haiku-5-5."
         )
-    estimate = estimate_cost(feed, workloads, [c.model for c in candidates], today=today)
+    estimate = estimate_cost(
+        feed, workloads, [c.model for c in candidates], today=today, prices=prices
+    )
     found = feed.find(from_model)
     return MigrationPlan(
         from_model=from_model,
@@ -272,10 +247,11 @@ def plan_migration(
     )
 
 
-def run_with_engine(plan: MigrationPlan, *, detail: bool, as_json: bool) -> str:
+def run_with_engine(plan: MigrationPlan, *, detail: bool, as_json: bool, **options: Any) -> str:
     """Run the comparison and return what to print. The one seam between `migrate` and the engine.
 
-    It expects `modelsure.eval.migration.run(plan, *, detail, as_json) -> str`, which stores the
+    It expects `modelsure.eval.migration.run(plan, *, detail, as_json, **options) -> str`, where
+    `options` (settings, owner, endpoint) are passed only when given, which stores the
     plan's cases as one frozen benchmark per workload, runs the current and candidate models and the
     AI judge through the configured endpoints (stopping at `budget.max_run_usd`), and returns the
     comparison in `modelsure matrix` layout, or `modelsure.matrix/v1` JSON when `as_json`.
@@ -288,7 +264,8 @@ def run_with_engine(plan: MigrationPlan, *, detail: bool, as_json: bool) -> str:
             "yet. Upgrade modelsure, or run the same steps with `modelsure import`, "
             "`modelsure bench build` and `modelsure run`."
         ) from None
-    result: str = run(plan, detail=detail, as_json=as_json)
+    given = {k: v for k, v in options.items() if v is not None}
+    result: str = run(plan, detail=detail, as_json=as_json, **given)
     return result
 
 
@@ -339,12 +316,6 @@ def _same_model(from_model: str, feed: Feed) -> Callable[[str], bool]:
         return found is not None and found.id == target.id
 
     return matches
-
-
-def _blended(model: Model) -> float:
-    """One number to rank prices by: a typical mix of three input tokens to one output token."""
-    assert model.prices is not None
-    return (3 * model.prices.input_per_m + model.prices.output_per_m) / 4
 
 
 def _usd(amount: float) -> str:

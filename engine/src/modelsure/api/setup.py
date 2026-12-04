@@ -11,6 +11,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from modelsure import __version__
 from modelsure.actions import (
     ActionError,
@@ -21,6 +23,7 @@ from modelsure.actions import (
 )
 from modelsure.api.workspace import (
     CONTRACT_PROVIDERS,
+    COST_SETTING,
     NotFound,
     Workspace,
     contract_provider,
@@ -29,12 +32,13 @@ from modelsure.api.workspace import (
     require,
     round_usd,
 )
-from modelsure.config import DeploymentMode, Mode
+from modelsure.config import CostSettings, DeploymentMode, Mode
 from modelsure.contract import iso, source_to_contract
 from modelsure.importers import ImportFailed, import_file
 from modelsure.ingest import IngestService
 from modelsure.ingest.service import CAPTURE_SETTING
 from modelsure.store.blobs import RETENTION_STEPS
+from modelsure.suggest import Rules, key_present, suggest
 from modelsure.worker import Budget, JobError, JobQueue, estimate_run, load_budget, save_budget
 from modelsure.worker.budget import month_start
 
@@ -80,7 +84,7 @@ class Setup:
             host = self.settings.server.host
             ingest = f"http://{host}:{self.settings.server.ingest_port}/ingest/v1/traces"
         added = iso(self.ws.org["created_at"])
-        endpoints = self.settings.endpoints or [self.settings.endpoint(None)]
+        endpoints = self.settings.endpoints
         return {
             "mode": self.settings.deployment.value,
             "version": __version__,
@@ -342,6 +346,28 @@ class Setup:
             ],
         }
 
+    def _save_cost_terms(self, b: dict[str, Any]) -> None:
+        """Keep ``cloud_commits`` and ``provider_discounts_pct`` when the app sends them; a save
+        that leaves them out keeps what was there.
+        """
+        terms = dict(self.ws.setting(COST_SETTING, {}))
+        if "cloud_commits" in b:
+            commits = [c for c in b.get("cloud_commits") or [] if c != "none"]
+            terms["cloud_commits"] = commits
+        if "provider_discounts_pct" in b:
+            terms["provider_discounts_pct"] = b.get("provider_discounts_pct") or {}
+        if terms == self.ws.setting(COST_SETTING, {}):
+            return
+        try:
+            CostSettings.model_validate({**self.settings.cost.model_dump(), **terms})
+        except ValidationError as error:
+            first = error.errors()[0]
+            raise ActionError(
+                f"Cloud terms not saved: {first['msg']}. Commitments are aws_edp, azure_macc or "
+                "gcp_cud; discounts are a percent from 0 to 99."
+            ) from None
+        self.store.put_setting(self.ws.org_id, COST_SETTING, terms)
+
     def save_budget(self, b: dict[str, Any]) -> dict[str, Any]:
         monthly = b.get("monthly_usd")
         require(
@@ -371,6 +397,7 @@ class Setup:
             ),
         )
         self.store.put_setting(self.ws.org_id, ALLOCATION, {"mode": mode, "pins": pins})
+        self._save_cost_terms(b)
         self.ws.audit(
             "budget.changed",
             "Monthly testing budget removed"
@@ -459,74 +486,60 @@ class Setup:
         return out
 
     def suggest_models(self, workload_ids: list[str]) -> list[dict[str, Any]]:
-        """Models worth testing: cheaper ones from the same maker, newer ones, and open weight.
+        """Models worth testing, from :func:`modelsure.suggest.suggest` (the same rules as
+        ``modelsure migrate``), within the hosts and kinds of model modelsure.yaml allows.
 
-        Cost differences are at list price, weighted by each workload's own mix of input and
-        output tokens, so a model that is cheap on input but dear on output is not oversold.
+        Cost differences are at list price, weighted by the workloads' own mix of input and
+        output tokens. A model with no known price says so and never counts as cheaper. Whether
+        a key is present is checked for the endpoint each model would be called on.
         """
         rows = [w for w in self.ws.workload_rows if not workload_ids or w["id"] in workload_ids]
-        catalogue = self.ws.services.catalogue
+        feed = self.ws.services.feed
+        if feed is None:
+            return []
         input_tokens = sum(int(self.ws.traffic[w["id"]]["input_tokens"]) for w in rows)
         output_tokens = sum(int(self.ws.traffic[w["id"]]["output_tokens"]) for w in rows)
-        current = [m for m in {self.ws.baseline_model(w) for w in rows} if m]
+        current = sorted({m for m in (self.ws.baseline_model(w) for w in rows) if m})
         if not current or not (input_tokens or output_tokens):
             return []
+        catalogue = self.ws.services.catalogue
         infos = [catalogue.lookup(m) for m in current]
-        now_cost = sum(i.cost(input_tokens, output_tokens) for i in infos) / len(infos)
-        makers = {i.provider for i in infos}
-        feed = self.ws.services.feed
-        released = {m.id: m.released_on for m in feed.models} if feed else {}
-        dates = [d for d in (released.get(i.id) for i in infos) if d is not None]
-        newest_current = max(dates, default=None)
-        key_present = self.ws.provider_key_present()
-        picks: list[dict[str, Any]] = []
-        seen = set(current)
-        candidates = [m for m in self.models() if m["id"] not in seen]
-
-        def delta(m: dict[str, Any]) -> float:
-            cost = (
-                input_tokens * m["input_price_per_m"] + output_tokens * m["output_price_per_m"]
-            ) / 1e6
-            return round(100 * (cost / now_cost - 1), 1) if now_cost else 0.0
-
-        def add(m: dict[str, Any], group: str, reason: str) -> None:
-            seen.add(m["id"])
-            picks.append(
+        priced = [i for i in infos if i.priced]
+        now_cost = (
+            sum(i.cost(input_tokens, output_tokens) for i in priced) / len(priced)
+            if priced
+            else 0.0
+        )
+        picks = suggest(
+            feed,
+            current,
+            rules=Rules.from_settings(self.settings),
+            limit=6,
+            per_group=2,
+            token_mix=(float(input_tokens), float(output_tokens)),
+        )
+        out: list[dict[str, Any]] = []
+        for pick in picks:
+            delta = 0.0
+            reason = pick.reason
+            if pick.price is not None and now_cost:
+                cost = pick.price.cost(input_tokens, output_tokens)
+                delta = round(100 * (cost / now_cost - 1), 1)
+            elif pick.price is None:
+                reason = f"{reason} (cost change unknown)" if "unknown" not in reason else reason
+            out.append(
                 {
-                    "model_id": m["id"],
-                    "group": group,
+                    "model_id": pick.model,
+                    "group": "newer" if pick.group == "replacement" else pick.group,
                     "reason": reason,
-                    "est_cost_delta_pct": delta(m),
+                    "est_cost_delta_pct": delta,
                     "preselected": False,
-                    "provider_key_present": key_present,
+                    "provider_key_present": key_present(self.settings, pick.model),
                 }
             )
-
-        cheaper = sorted(
-            (m for m in candidates if m["provider"] in makers and delta(m) < 0),
-            key=lambda m: m["released_on"] or "",
-            reverse=True,
-        )[:3]
-        for m in cheaper:
-            add(m, "cheaper", f"about {round(-delta(m))}% cheaper per request at list price")
-        newer = sorted(
-            (
-                m for m in candidates
-                if m["id"] not in seen and m["provider"] in makers and m["released_on"]
-                and (newest_current is None or m["released_on"] > newest_current.isoformat())
-            ),
-            key=lambda m: m["released_on"], reverse=True,
-        )[:2]  # fmt: skip
-        for m in newer:
-            add(m, "newer", f"released {m['released_on']}, newer than your current model")
-        open_weight = sorted(
-            (m for m in candidates if m["id"] not in seen and m["open_weight"]), key=delta
-        )[:2]
-        for m in open_weight:
-            add(m, "open_weight", "open weight: you can run it on your own servers")
-        if picks:
-            picks[0]["preselected"] = True
-        return picks
+        if out:
+            out[0]["preselected"] = True
+        return out
 
     def add_contender(self, i: dict[str, Any]) -> dict[str, Any]:
         model_id = str(i.get("modelId") or "").strip()

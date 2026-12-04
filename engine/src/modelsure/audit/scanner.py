@@ -1,10 +1,15 @@
 """Find the model ids a repository uses, without reading any secret.
 
-The scanner walks a folder, picks the files where model ids live (LiteLLM configs, `.env*`, compose
-files, Kubernetes and Helm YAML, Terraform, Python and JS/TS source), splits each relevant line into
-id-shaped tokens and keeps the ones the model feed knows. It never follows symlinks, skips
-dependency and build folders and anything the root `.gitignore` excludes, and never looks at the
-value of a variable or key whose name suggests a secret.
+The scanner walks a folder, picks the files where model ids live (LiteLLM configs, `.env*`,
+compose files, Kubernetes and Helm YAML, Terraform, Bicep and ARM templates, Python and JS/TS
+source), splits each relevant line into id-shaped tokens and keeps the ones the model feed knows.
+Tokens that look like a model id but are not in the feed are kept too, so the report can say so
+instead of staying silent. Each hit carries the host its spelling or file names (Azure for Bicep
+and `AZURE_OPENAI_*`, Bedrock for `anthropic.…-v1:0`), because hosts retire models on different
+days.
+
+It never follows symlinks, skips dependency and build folders and anything the root `.gitignore`
+excludes, and never looks at the value of a variable or key whose name suggests a secret.
 """
 
 from __future__ import annotations
@@ -13,10 +18,11 @@ import fnmatch
 import os
 import re
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from modelsure.feed import Feed, Model
+from modelsure.feed import Feed, Model, Resolution
+from modelsure.providers.prices import guess_provider
 
 SKIP_DIRS = frozenset(
     {
@@ -28,8 +34,22 @@ SKIP_DIRS = frozenset(
 SOURCE_SUFFIXES = frozenset({".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"})
 YAML_SUFFIXES = frozenset({".yaml", ".yml"})
 MAX_FILE_BYTES = 1_000_000
-#: Variables `--env` may look at, as documented: MODEL*, OPENAI_* and BEDROCK_*.
-ENV_NAME = re.compile(r"^(MODEL|OPENAI_|BEDROCK_)", re.IGNORECASE)
+#: Variables `--env` may look at: MODEL*, OPENAI_*, AZURE_OPENAI_*, AZURE_AI_*, BEDROCK_*,
+#: VERTEX_* and GEMINI_*.
+ENV_NAME = re.compile(
+    r"^(?:MODEL|OPENAI_|AZURE_OPENAI_|AZURE_AI_|BEDROCK_|VERTEX_|GEMINI_)", re.IGNORECASE
+)
+#: The host a variable name implies.
+_NAME_HOSTS = (("AZURE", "azure"), ("BEDROCK", "bedrock"), ("VERTEX", "vertex"))
+#: ARM templates say where their schema lives; other JSON files are skipped.
+_ARM_MARKER = "schema.management.azure.com"
+#: Words on a line that say a model id is nearby, for ids the feed does not know.
+_MODEL_CONTEXT = re.compile(r"model|deployment|engine|llm", re.IGNORECASE)
+_NOT_A_MODEL = re.compile(
+    r"^(?:v?\d[\d.]*|https?:.*|\d{4}-\d{2}-\d{2}.*|microsoft\..*|.*@\d.*|"
+    r".*\.(?:py|ts|js|json|ya?ml|md|txt|html|css|png|svg|lock|toml|bicep))$",
+    re.IGNORECASE,
+)
 
 _SECRET_NAME = re.compile(
     r"KEY|SECRET|TOKEN|PASSW|PWD|CREDENTIAL|AUTH|PRIVATE|COOKIE|SESSION|DSN|CONN|_URL$|_URI$",
@@ -39,7 +59,7 @@ _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/\-]*[A-Za-z0-9]")
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(.*)$")
 _KEY_VALUE = re.compile(r"^\s*-?\s*[\"']?([A-Za-z_][\w.\-]*)[\"']?\s*[:=]\s*(.*)$")
 _STRING = re.compile(r"\"((?:[^\"\\]|\\.)*)\"|'((?:[^'\\]|\\.)*)'|`([^`]*)`")
-_LOCKFILES = frozenset({"pnpm-lock.yaml", "yarn.lock"})
+_LOCKFILES = frozenset({"pnpm-lock.yaml", "yarn.lock", "package-lock.json"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +68,8 @@ class Hit:
 
     `written` is the id as it appears, without any router prefix (`openai/`, `vertex_ai/`).
     `file` is a path relative to the scanned folder, or `env:NAME` for an environment variable.
-    `kind` says what kind of file it was found in.
+    `kind` says what kind of file it was found in. `host` is where the model runs when the
+    spelling, the file or the variable name says so (`azure`, `bedrock`, `vertex`, …).
     """
 
     written: str
@@ -56,12 +77,25 @@ class Hit:
     file: str
     line: int | None
     kind: str
+    host: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Unknown:
+    """A token that looks like a model id but is not in the model feed."""
+
+    written: str
+    file: str
+    line: int | None
+    suggestions: tuple[str, ...] = ()
+    hint: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Scan:
     hits: list[Hit]
     files_scanned: int
+    unknown: list[Unknown] = field(default_factory=list)
 
 
 def file_kind(path: Path) -> str | None:
@@ -82,6 +116,10 @@ def file_kind(path: Path) -> str | None:
         return "yaml"
     if suffix in (".tf", ".tfvars") or name.endswith(".tf.json"):
         return "terraform"
+    if suffix in (".bicep", ".bicepparam"):
+        return "bicep"
+    if suffix == ".json":
+        return "json"  # kept only if it is an ARM template
     if suffix in SOURCE_SUFFIXES:
         return "source"
     return None
@@ -93,14 +131,16 @@ def scan(
     *,
     include_env: bool = False,
     environ: Mapping[str, str] | None = None,
+    host: str | None = None,
 ) -> Scan:
-    """Every known model id under `root` (a folder or one file), in path and line order.
+    """Every model id under `root` (a folder or one file), in path and line order.
 
-    With `include_env`, also the values of MODEL*, OPENAI_* and BEDROCK_* environment variables,
-    unless the name suggests a secret.
+    With `include_env`, also the values of model-related environment variables (see `ENV_NAME`),
+    unless the name suggests a secret. `host` says where every model found runs (`azure`,
+    `bedrock`, …) when neither the spelling nor the file says so.
     """
     root = root.resolve()
-    hits: list[Hit] = []
+    found = _Found(feed, host)
     files = 0
     base = root.parent if root.is_file() else root
     for path in [root] if root.is_file() else _walk(root):
@@ -110,28 +150,74 @@ def scan(
         lines = _read_lines(path)
         if lines is None:
             continue
+        if kind == "json":
+            if not any(_ARM_MARKER in line for line in lines[:50]):
+                continue
+            kind = "arm"
         files += 1
         rel = path.relative_to(base).as_posix()
+        file_host = "azure" if kind in ("bicep", "arm") else None
         for number, text in enumerate(lines, start=1):
+            line_host = file_host or (_host_from_name(text) if kind == "env" else None)
             for token in _candidates(text, kind):
-                model = feed.find(token)
-                if model is not None:
-                    hits.append(Hit(_written(token, model), model, rel, number, kind))
+                found.add(token, text, rel, number, kind, line_host)
     if include_env:
-        hits += _scan_environment(feed, os.environ if environ is None else environ)
-    return Scan(_dedupe(hits), files)
+        values = os.environ if environ is None else environ
+        for name in sorted(values):
+            if not ENV_NAME.match(name) or _SECRET_NAME.search(name):
+                continue
+            for token in _TOKEN.findall(values[name]):
+                found.add(token, name, f"env:{name}", None, "environment", _host_from_name(name))
+    return Scan(_dedupe(found.hits), files, _dedupe_unknown(found.unknown))
 
 
-def _scan_environment(feed: Feed, environ: Mapping[str, str]) -> list[Hit]:
-    hits = []
-    for name in sorted(environ):
-        if not ENV_NAME.match(name) or _SECRET_NAME.search(name):
-            continue
-        for token in _TOKEN.findall(environ[name]):
-            model = feed.find(token)
-            if model is not None:
-                hits.append(Hit(_written(token, model), model, f"env:{name}", None, "environment"))
-    return hits
+class _Found:
+    """Sorts tokens into known models and unknown model-looking ids."""
+
+    def __init__(self, feed: Feed, host: str | None) -> None:
+        self.feed, self.host = feed, host
+        self.hits: list[Hit] = []
+        self.unknown: list[Unknown] = []
+
+    def add(
+        self,
+        token: str,
+        context: str,
+        file: str,
+        line: int | None,
+        kind: str,
+        implied_host: str | None,
+    ) -> None:
+        resolution = self.feed.resolve(token)
+        model = resolution.model
+        if model is not None:
+            where = self.host or resolution.host or implied_host
+            self.hits.append(Hit(_written(token, model), model, file, line, kind, where))
+        elif looks_like_model(token, context, resolution):
+            self.unknown.append(
+                Unknown(token, file, line, resolution.suggestions[:3], resolution.hint)
+            )
+
+
+def looks_like_model(token: str, context: str, resolution: Resolution | None = None) -> bool:
+    """Whether an unknown token is probably a model id: it names a known maker, or it sits on a
+    line about models and is shaped like an id (letters, digits and a dash, dot or colon).
+    """
+    if resolution is not None and resolution.hint:
+        return True
+    if _NOT_A_MODEL.match(token) or len(token) > 100:
+        return False
+    has_letter = re.search(r"[a-z]", token, re.IGNORECASE) is not None
+    if not has_letter or not re.search(r"\d", token) or not re.search(r"[-.:]", token):
+        return False
+    if guess_provider(token) is not None:
+        return True
+    return _MODEL_CONTEXT.search(context) is not None
+
+
+def _host_from_name(name: str) -> str | None:
+    upper = name.upper()
+    return next((host for marker, host in _NAME_HOSTS if marker in upper), None)
 
 
 def _walk(root: Path) -> Iterator[Path]:
@@ -175,7 +261,10 @@ def _candidates(line: str, kind: str) -> Iterator[str]:
             return
         yield from _TOKEN.findall(match.group(2))
         return
-    if kind == "source":
+    if kind in ("source", "bicep", "arm"):
+        key = _KEY_VALUE.match(line)
+        if key is not None and _SECRET_NAME.search(key.group(1)):
+            return
         for groups in _STRING.findall(line):
             for literal in groups:
                 yield from _TOKEN.findall(literal)
@@ -205,6 +294,17 @@ def _dedupe(hits: list[Hit]) -> list[Hit]:
         if key not in seen:
             seen.add(key)
             unique.append(hit)
+    return unique
+
+
+def _dedupe_unknown(unknown: list[Unknown]) -> list[Unknown]:
+    """One entry per unknown id, at its first place."""
+    seen: set[str] = set()
+    unique = []
+    for item in unknown:
+        if item.written.lower() not in seen:
+            seen.add(item.written.lower())
+            unique.append(item)
     return unique
 
 

@@ -1,60 +1,64 @@
 import { describe, expect, it } from 'vitest';
 import type { CaptureSettings, Source } from '@fixtures/types';
 import { bodiesPerDay, captureEffect, dailyCap, fmtCountChange, keepSentence, keptPerDay, parseCount, parseRate, rateText } from './captureModel';
-import { codeRuns, connectStatus, defaultVia, fileSnippet, liveSnippet, maskKey, newIngestKey, otlpBase, pingSnippet } from './connectModel';
+import { FILE_SNIPPET, codeRuns, connectStatus, defaultVia, ingestBase, liveSnippet, maskKey, pingSnippet, sdkSnippet } from './connectModel';
 import { coverage, fmtBits, fmtRunAt, freshnessStatus, sortLive, workloadNameProblem } from './liveModel';
 
-const cloud = { mode: 'cloud' as const, ingest_url: 'https://app.modelsure.dev/otlp/v1/traces', app_url: 'https://app.modelsure.dev' };
-const self = { mode: 'self_hosted' as const, ingest_url: 'http://modelsure:4318/v1/traces', app_url: 'http://modelsure:4000' };
+const cloud = { mode: 'cloud' as const, ingest_url: 'https://ingest.us.modelsure.dev/ingest/v1/traces' };
+const self = { mode: 'self_hosted' as const, ingest_url: 'http://modelsure:4318/ingest/v1/traces' };
+const RETIRED = /MODELSURE_INGEST_KEY|MODELSURE_OTLP_TOKEN|MODELSURE_INGEST_TOKEN|modelsure sources|modelsure init|modelsure login/;
 
 describe('connect snippets', () => {
-  it('LiteLLM on Cloud is the three env vars of spec §5.3', () => {
-    expect(liveSnippet('litellm', cloud, null).code).toBe(
-      'OTEL_EXPORTER="otlp_http"\nOTEL_ENDPOINT="https://app.modelsure.dev/otlp/v1/traces"\nOTEL_HEADERS="Authorization=Bearer <connection key>"\n');
+  it('derives the base URL senders are given from the API\'s ingest_url', () => {
+    expect(ingestBase(cloud.ingest_url)).toBe('https://ingest.us.modelsure.dev');
+    expect(ingestBase(self.ingest_url)).toBe('http://modelsure:4318');
+    expect(ingestBase('http://localhost:4318/v1/traces')).toBe('http://localhost:4318');
+    expect(ingestBase('https://app.modelsure.dev/otlp/v1/traces/')).toBe('https://app.modelsure.dev');
   });
-  it('puts a created key into the snippet and the self-hosted token placeholder otherwise', () => {
-    expect(liveSnippet('litellm', cloud, 'msi_abc').code).toContain('Bearer msi_abc"');
-    expect(liveSnippet('litellm', self, null).code).toContain('Bearer <your MODELSURE_OTLP_TOKEN>');
+  it('LiteLLM uses the generic_api callback, posting to /ingest/v1/litellm with the key', () => {
+    const s = liveSnippet('litellm', cloud, null);
+    expect(s.code).toBe('GENERIC_LOGGER_ENDPOINT="https://ingest.us.modelsure.dev/ingest/v1/litellm"\nGENERIC_LOGGER_HEADERS="Authorization=Bearer <connection key>"\n');
+    expect(s.before.join(' ')).toContain('"generic_api"');
+    expect(s.after.join(' ')).toContain('`workload:<name>`');
+    expect(liveSnippet('litellm', cloud, 'msk_abc').code).toContain('Bearer msk_abc"');
   });
-  it('OTel without a Collector adds modelsure.init() as a second exporter and never sets OTEL_EXPORTER_OTLP_ENDPOINT', () => {
-    expect(otlpBase(cloud.ingest_url)).toBe('https://app.modelsure.dev/otlp');
+  it('self-hosted snippets say no key is needed on the same machine, and how to make one', () => {
+    expect(liveSnippet('litellm', self, null).after.join(' ')).toContain('`modelsure keys create`');
+    expect(liveSnippet('litellm', cloud, null).after.join(' ')).not.toContain('keys create');
+  });
+  it('OpenTelemetry without a Collector points the app\'s trace exporter at /v1/traces', () => {
     const s = liveSnippet('otel', self, null);
-    expect(s.code).toContain('MODELSURE_ENDPOINT="http://modelsure:4318/v1/traces"');
-    expect(s.code).toContain('MODELSURE_INGEST_KEY="<your MODELSURE_OTLP_TOKEN>"');
-    for (const v of ['litellm', 'otel', 'sdk'] as const) for (const sub of ['yes', 'no'] as const) {
-      expect(liveSnippet(v, cloud, null, sub).code).not.toContain('OTEL_EXPORTER_OTLP_ENDPOINT');
-    }
+    expect(s.code).toBe('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="http://modelsure:4318/v1/traces"\nOTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer <connection key>"\n');
   });
-  it('OTel with a Collector fans out to a second exporter (docs/13 §2.1)', () => {
-    const s = liveSnippet('otel', cloud, 'msi_abc', 'yes');
-    expect(s.code).toContain('otlphttp/modelsure:\n    endpoint: "https://app.modelsure.dev/otlp"');
-    expect(s.code).toContain('Authorization: "Bearer msi_abc"');
-    expect(s.code).toContain('exporters: [your_existing_exporter, otlphttp/modelsure]');
+  it('OpenTelemetry with a Collector fans out to a second exporter on the base URL (docs/13 §2.1)', () => {
+    const s = liveSnippet('otel', self, 'msk_abc', 'yes');
+    expect(s.code).toContain('otlphttp/modelsure:\n    endpoint: http://modelsure:4318   # the Collector adds /v1/traces');
+    expect(s.code).toContain('Authorization: "Bearer ${env:MODELSURE_API_KEY}"');
+    expect(s.code).toContain('exporters: [otlphttp/your-current-backend, otlphttp/modelsure]');
+    expect(s.code).not.toContain('encoding');
+    expect(s.before.join(' ')).toContain('`MODELSURE_API_KEY="msk_abc"`');
   });
-  it('LiteLLM that already uses OpenTelemetry gets the generic_api webhook', () => {
-    const s = liveSnippet('litellm', cloud, 'msi_abc', 'yes');
-    expect(s.code).toBe('GENERIC_LOGGER_ENDPOINT="https://app.modelsure.dev/ingest/v1/litellm"\nGENERIC_LOGGER_HEADERS="Authorization=Bearer msi_abc"\n');
-    expect(s.before.join(' ')).toContain('generic_api');
-  });
-  it('the ping is one tagged request with the key', () => {
-    const p = pingSnippet(cloud.ingest_url, 'msi_abc');
-    expect(p.code).toContain('modelsure-ping');
-    expect(p.code).toContain('Bearer msi_abc');
-  });
-  it('modelsure.init() on Cloud reads MODELSURE_ENDPOINT and MODELSURE_INGEST_KEY', () => {
+  it('the SDK reads MODELSURE_ENDPOINT (the base URL) and MODELSURE_API_KEY', () => {
     const s = liveSnippet('sdk', cloud, null);
-    expect(s.code).toContain('MODELSURE_ENDPOINT="https://app.modelsure.dev/otlp/v1/traces"');
-    expect(s.code).toContain('MODELSURE_INGEST_KEY="<connection key>"');
+    expect(s.code).toBe('MODELSURE_ENDPOINT="https://ingest.us.modelsure.dev"\nMODELSURE_API_KEY="<connection key>"\n');
+    expect(s.after.join(' ')).toContain('`import modelsure; modelsure.init()`');
+    expect(sdkSnippet('http://localhost:4318', 'k', 'typescript').after.join(' ')).toContain('`import { init } from "modelsure"; init();`');
   });
-  it('file import logs in first on Cloud only', () => {
-    expect(fileSnippet(cloud).code).toBe('modelsure login --url https://app.modelsure.dev\nmodelsure import traces.jsonl\n');
-    expect(fileSnippet(self).code).toBe('modelsure import traces.jsonl\n');
+  it('never shows variables or commands the product does not have', () => {
+    for (const v of ['litellm', 'otel', 'sdk'] as const) for (const sub of ['yes', 'no'] as const) for (const d of [cloud, self]) {
+      const s = liveSnippet(v, d, null, sub);
+      expect([...s.before, s.code, ...s.after].join('\n')).not.toMatch(RETIRED);
+    }
+    expect(FILE_SNIPPET.code).toBe('modelsure import traces.jsonl\n');
   });
-  it('keys are random, prefixed and masked', () => {
-    const k = newIngestKey((n) => new Uint8Array(n).fill(171));
-    expect(k).toBe(`msi_${'ab'.repeat(16)}`);
-    expect(maskKey(k)).toBe('msi_ab…abab');
-    expect(newIngestKey()).not.toBe(newIngestKey());
+  it('the ping is one tagged OTLP request to /ingest/v1/traces with the key', () => {
+    const p = pingSnippet(cloud.ingest_url, 'msk_abc');
+    expect(p.code).toContain('"https://ingest.us.modelsure.dev/ingest/v1/traces"');
+    expect(p.code).toContain('modelsure-ping');
+    expect(p.code).toContain('Bearer msk_abc');
+  });
+  it('masks a key after it was shown', () => {
+    expect(maskKey(`msk_${'ab'.repeat(16)}`)).toBe('msk_ab…abab');
   });
   it('splits backticks into code runs', () => {
     expect(codeRuns('Add `"otel"` to `callbacks`.')).toEqual([

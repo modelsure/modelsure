@@ -1,22 +1,29 @@
 """Model prices and who makes each model.
 
-Order of trust: prices set in ``modelsure.yaml`` (a negotiated discount, a self-hosted model),
-then the signed model feed (:mod:`modelsure.feed`), then the small table bundled here. The maker
-("provider") matters as much as the price: the AI judge must come from a different maker than
-both models it compares.
+Order of trust: prices set in ``modelsure.yaml`` (``prices:``, for one model or one model on one
+endpoint), then what your own GPUs cost (an endpoint's ``self_hosting:``), then the signed model
+feed (:mod:`modelsure.feed`) for the host the model is billed on, then the small table bundled
+here. A model on an endpoint marked ``self_hosted`` never takes a hosted list price: it stays
+unpriced, and says so, until you give one. The maker ("provider") matters as much as the price:
+the AI judge must come from a different maker than both models it compares.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from modelsure.config import PriceOverride
+from modelsure.config import CostSettings, EndpointSettings, PriceOverride
+from modelsure.feed.resolve import NameIndex, parse
+
+if TYPE_CHECKING:
+    from modelsure.config import Settings
+    from modelsure.feed import Feed, Resolution
 
 _ROUTE_PREFIX = re.compile(
     r"^(?:openai|anthropic|google|gemini|vertex_ai|bedrock|azure|openrouter|together_ai|together|"
@@ -41,7 +48,12 @@ _MAKERS: tuple[tuple[str, str], ...] = (
 
 @dataclass(frozen=True)
 class ModelInfo:
-    """What ModelSure knows about one model. Prices are USD per million tokens."""
+    """What ModelSure knows about one model. Prices are USD per million tokens.
+
+    ``source`` says where the price came from: ``config``, ``self_hosting``, ``feed``,
+    ``bundled``, or ``unknown`` when there is none. ``host`` is where the model is billed
+    (``bedrock``, ``openrouter``, ``self_hosted``, …) when that is known.
+    """
 
     id: str
     provider: str | None
@@ -49,18 +61,40 @@ class ModelInfo:
     input_price_per_m: float | None
     output_price_per_m: float | None
     source: str
+    host: str | None = None
 
     @property
     def priced(self) -> bool:
         return self.input_price_per_m is not None and self.output_price_per_m is not None
 
+    @property
+    def self_hosted(self) -> bool:
+        return self.host == "self_hosted"
+
     def cost(self, input_tokens: int, output_tokens: int) -> float:
-        """USD for one call. Reasoning tokens are billed as output and must be included there."""
+        """USD for one call. Reasoning tokens are billed as output and must be included there.
+
+        An unpriced model costs 0 here; check :attr:`priced` before comparing costs.
+        """
         if self.input_price_per_m is None or self.output_price_per_m is None:
             return 0.0
         return (
             input_tokens * self.input_price_per_m + output_tokens * self.output_price_per_m
         ) / 1e6
+
+    def unpriced_hint(self, endpoint: str | None = None) -> str:
+        """What to do about a missing price, in one sentence."""
+        key = f"{self.id}@{endpoint}" if endpoint and endpoint != "default" else self.id
+        if self.self_hosted:
+            return (
+                f"{self.id} runs on your own servers, so it has no list price. Add "
+                f"'self_hosting: {{gpu_usd_per_hour: …, tokens_per_second: …}}' to the endpoint, "
+                f"or a price for '{key}' under 'prices:' in modelsure.yaml."
+            )
+        return (
+            f"No price is known for {self.id}. Add one for '{key}' under 'prices:' in "
+            "modelsure.yaml (USD per million tokens), or pass --input-price and --output-price."
+        )
 
 
 def bare_model_id(model: str) -> str:
@@ -82,14 +116,21 @@ def guess_provider(model: str) -> str | None:
 
 
 @cache
-def _bundled() -> dict[str, dict[str, Any]]:
+def _bundled() -> tuple[dict[str, dict[str, Any]], NameIndex]:
     raw = (resources.files("modelsure.providers") / "prices.json").read_text(encoding="utf-8")
-    index: dict[str, dict[str, Any]] = {}
+    entries: dict[str, dict[str, Any]] = {}
+    names: dict[str, str] = {}
     for entry in json.loads(raw)["models"]:
+        entries[entry["id"]] = entry
         for name in (entry["id"], *entry.get("aliases", [])):
-            index.setdefault(name.lower(), entry)
-            index.setdefault(bare_model_id(name), entry)
-    return index
+            names.setdefault(name.lower(), entry["id"])
+    return entries, NameIndex(names)
+
+
+def _from_bundle(model: str) -> dict[str, Any] | None:
+    entries, index = _bundled()
+    found = index.lookup(parse(model))
+    return entries[found] if found else None
 
 
 class PriceCatalogue:
@@ -101,8 +142,12 @@ class PriceCatalogue:
         *,
         data_dir: Path | None = None,
         use_feed: bool = True,
+        cost: CostSettings | None = None,
+        endpoints: list[EndpointSettings] | None = None,
     ) -> None:
-        self._overrides = {k.lower(): v for k, v in (overrides or {}).items()}
+        self._overrides = {k.strip().lower(): v for k, v in (overrides or {}).items()}
+        self._cost = cost or CostSettings()
+        self._endpoints = {e.name: e for e in endpoints or []}
         self._feed: Any = None
         if use_feed:
             try:
@@ -112,54 +157,98 @@ class PriceCatalogue:
             else:
                 self._feed = load_feed(data_dir=data_dir)
 
+    @classmethod
+    def for_settings(cls, settings: Settings, *, use_feed: bool = True) -> PriceCatalogue:
+        """The catalogue for these settings: their prices, discounts and endpoints."""
+        return cls(
+            settings.prices,
+            data_dir=settings.data_dir,
+            use_feed=use_feed,
+            cost=settings.cost,
+            endpoints=settings.endpoints,
+        )
+
+    @property
+    def feed(self) -> Feed | None:
+        feed: Feed | None = self._feed
+        return feed
+
     @property
     def notice(self) -> str | None:
         """A one-line note when prices come from an older copy of the feed."""
         return getattr(self._feed, "notice", None)
 
-    def lookup(self, model: str) -> ModelInfo:
-        """Everything known about ``model``. Unknown models come back unpriced, never guessed."""
-        key = model.strip().lower()
-        from_feed = self._from_feed(model)
-        bundled = _bundled().get(key) or _bundled().get(bare_model_id(model))
+    def resolve(self, model: str) -> Resolution | None:
+        """What the model feed makes of ``model`` (see :meth:`Feed.resolve`), if one is loaded."""
+        if self._feed is None:
+            return None
+        found: Resolution = self._feed.resolve(model)
+        return found
+
+    def lookup(
+        self, model: str, *, endpoint: EndpointSettings | str | None = None, host: str | None = None
+    ) -> ModelInfo:
+        """Everything known about ``model`` on ``endpoint``. Unknown prices stay unknown.
+
+        ``endpoint`` (a configured endpoint or its name) decides the host: a self-hosted endpoint
+        is priced from ``self_hosting`` or ``prices:`` only, and a hosted one from that host's
+        list price when the feed has it. A deployment name is looked up as the model it maps to.
+        """
+        where = self._endpoints.get(endpoint) if isinstance(endpoint, str) else endpoint
+        name = where.model_for(model) if where is not None else model
+        info = self._lookup(name, where, host)
+        if info.priced and info.source in ("feed", "bundled"):
+            off = self._cost.discount(info.host, info.provider)
+            if off:
+                info = replace(
+                    info,
+                    input_price_per_m=round((info.input_price_per_m or 0) * (1 - off), 6),
+                    output_price_per_m=round((info.output_price_per_m or 0) * (1 - off), 6),
+                )
+        return info
+
+    def _lookup(self, model: str, where: EndpointSettings | None, host: str | None) -> ModelInfo:
+        resolution = self.resolve(model)
+        found = resolution.model if resolution is not None else None
+        host = (where.billing_host if where is not None else None) or host
+        host = host or (resolution.host if resolution is not None else None)
+        bundled = _from_bundle(model)
+        canonical = found.id if found else (bundled or {}).get("id", model)
         provider = (
-            (from_feed.provider if from_feed else None)
+            (found.provider if found else None)
             or (bundled or {}).get("provider")
             or guess_provider(model)
         )
-        override = self._overrides.get(key)
-        if override is not None:
-            return ModelInfo(
-                model, provider, from_feed.open_weight if from_feed else None,
-                override.input, override.output, "config",
-            )  # fmt: skip
-        if from_feed is not None and from_feed.priced:
-            return from_feed
-        if bundled is not None:
-            return ModelInfo(
-                bundled["id"],
-                provider,
-                bool(bundled.get("open_weight")),
-                float(bundled["input_price_per_m"]),
-                float(bundled["output_price_per_m"]),
-                "bundled",
-            )
-        if from_feed is not None:
-            return from_feed
-        return ModelInfo(model, provider, None, None, None, "unknown")
+        open_weight = found.open_weight if found else (bundled or {}).get("open_weight")
 
-    def _from_feed(self, model: str) -> ModelInfo | None:
-        if self._feed is None:
-            return None
-        found = self._feed.find(model)
-        if found is None:
-            return None
-        price = self._feed.price(found.id)
-        return ModelInfo(
-            found.id,
-            found.provider,
-            found.open_weight,
-            price.input_per_m if price else None,
-            price.output_per_m if price else None,
-            "feed",
-        )
+        def info(inp: float | None, out: float | None, source: str) -> ModelInfo:
+            return ModelInfo(canonical, provider, open_weight, inp, out, source, host)
+
+        override = self._override(model, canonical, where)
+        if override is not None:
+            return info(override.input, override.output, "config")
+        if where is not None and where.self_hosting is not None:
+            rate = round(where.self_hosting.usd_per_million_tokens, 6)
+            return info(rate, rate, "self_hosting")
+        if host == "self_hosted":
+            return info(None, None, "unknown")
+        if found is not None and self._feed is not None:
+            price = self._feed.price(found.id, host=host)
+            if price is not None:
+                return info(price.input_per_m, price.output_per_m, "feed")
+        if bundled is not None:
+            return info(
+                float(bundled["input_price_per_m"]), float(bundled["output_price_per_m"]), "bundled"
+            )
+        return info(None, None, "unknown")
+
+    def _override(
+        self, model: str, canonical: str, where: EndpointSettings | None
+    ) -> PriceOverride | None:
+        names = [model.strip().lower(), canonical.lower()]
+        if where is not None:
+            for name in list(names):
+                found = self._overrides.get(f"{name}@{where.name.lower()}")
+                if found is not None:
+                    return found
+        return next((self._overrides[n] for n in names if n in self._overrides), None)

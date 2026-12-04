@@ -2,7 +2,7 @@ import { Fragment, type KeyboardEventHandler } from 'react';
 import type { Bench, Run } from '@fixtures/types';
 import { Link } from 'react-router';
 import type { Scale } from '../lib/scale';
-import { fmtCount, fmtPct } from '../lib/format';
+import { fmtCount, fmtPct, runCostPct } from '../lib/format';
 import { cellQualifiers, plainResult, type PlainInput } from '../lib/plain';
 import { useDetail } from '../lib/detail';
 import type { RetireTag } from '../lib/verdict';
@@ -52,7 +52,7 @@ export function MatrixCell({ run, bench, scale, href, selected, tag, plain, stat
     error: state === 'error' ? (error ?? 'no result') : null,
     earlyStop,
   });
-  const common = { className: 'cell-link', to: href, tabIndex, onKeyDown, 'data-cell': true } as const;
+  const common = { className: 'cell-link', to: href, tabIndex, onKeyDown, dir: 'auto', 'data-cell': true } as const;
 
   if (state === 'running') {
     return (
@@ -76,7 +76,7 @@ export function MatrixCell({ run, bench, scale, href, selected, tag, plain, stat
   const line1 = (
     <span className="c1" aria-hidden="true">
       <span className="c1-left"><VerdictLabel verdict={run.verdict} tag={tag} /></span>
-      <span className="cost">{level === 'detailed' ? fmtPct(run.cost_delta_pct) : p.cost}</span>
+      <span className="cost">{level === 'detailed' ? fmtPct(runCostPct(run)) : p.cost}</span>
     </span>
   );
   if (level !== 'detailed') {

@@ -13,10 +13,14 @@ from collections import Counter
 from typing import Any
 
 from modelsure.actions import ActionError
-from modelsure.api.workspace import NotFound, Workspace, now_iso, round_usd
+from modelsure.api.workspace import NotFound, Workspace, now_iso, require, round_usd
+from modelsure.config import ConfigError
 from modelsure.contract import iso, run_to_contract
+from modelsure.costs import RunCosts
 from modelsure.eval.baseline.stats import benjamini_hochberg
+from modelsure.export import Move, Moves, render
 from modelsure.feed import Event
+from modelsure.providers import bare_model_id
 
 CHEAPEST_SAFE = "cheapest-safe"
 SNAPSHOT_ID = "current"
@@ -78,9 +82,47 @@ class Results:
 
     def __init__(self, ws: Workspace) -> None:
         self.ws = ws
-        self.runs = [run_contract(r) for r in ws.latest_runs]
+        costs = RunCosts(ws.store, ws.settings, ws.services.catalogue, ws.org_id)
+        #: Runs whose cost change is unknown because a price is missing. They carry
+        #: `price_known: false` and a placeholder 0%, never rank as cheaper and never enter a
+        #: plan's total.
+        self.unpriced: set[str] = set()
+        self.runs = []
+        for row in ws.latest_runs:
+            delta = costs.delta_pct(row)
+            result = {**(row.get("result") or {}), "cost_delta_pct": delta}
+            data = run_contract({**row, "result": result})
+            if delta is None:
+                self.unpriced.add(data["id"])
+            self.runs.append(data)
         self.bench_workload = {b["id"]: wid for wid, b in ws.current_benches.items()}
         self.labels = {c["id"]: c["label"] for c in ws.contenders()}
+        self.allowed = self._committed_contenders()
+
+    def _committed_contenders(self) -> set[str] | None:
+        """With ``cost.commitments_only``, the models billed through a cloud commitment."""
+        settings = self.ws.settings
+        terms = self.ws.cost_terms()
+        hosts = terms.committed_hosts
+        if not (terms.commitments_only and hosts):
+            return None
+        catalogue = self.ws.services.catalogue
+        allowed = set()
+        for row in self.ws.contender_rows:
+            try:
+                endpoint = settings.endpoint_for(row["model_id"], row["endpoint"])
+            except ConfigError:
+                continue
+            if catalogue.lookup(row["model_id"], endpoint=endpoint).host in hosts:
+                allowed.add(row["id"])
+        return allowed
+
+    def priced(self, run: dict[str, Any]) -> bool:
+        return run["id"] not in self.unpriced
+
+    def plannable(self, run: dict[str, Any]) -> bool:
+        """Whether a run may be part of a plan: its cost is known and it is billed as allowed."""
+        return self.priced(run) and (self.allowed is None or run["contender_id"] in self.allowed)
 
     # ---- the table ---------------------------------------------------------------------
 
@@ -92,6 +134,7 @@ class Results:
             self.runs_for(workload_id),
             key=lambda r: (
                 _VERDICT_ORDER[r["verdict"]],
+                not self.priced(r),  # an unknown cost never ranks as cheaper
                 r["cost_delta_pct"],
                 -r["quality_diff_pts"],
             ),
@@ -100,7 +143,7 @@ class Results:
     def recommended(self, workload_id: str) -> dict[str, Any] | None:
         """The cheapest model proven as good as the current one, if it is cheaper."""
         safe = [r for r in self.ranked(workload_id) if r["verdict"] == "switch"]
-        safe = [r for r in safe if r["cost_delta_pct"] < 0]
+        safe = [r for r in safe if self.plannable(r) and r["cost_delta_pct"] < 0]
         return min(safe, key=lambda r: r["cost_delta_pct"]) if safe else None
 
     def snapshot(self, snapshot_id: str | None = None) -> dict[str, Any]:
@@ -202,10 +245,7 @@ class Results:
     # ---- the model feed ----------------------------------------------------------------
 
     def retires_on(self, workload_id: str) -> str | None:
-        feed = self.ws.services.feed
-        model = self.ws.baseline_model(self.ws.workload(workload_id))
-        found = feed.find(model) if feed and model else None
-        return found.retires_on.isoformat() if found and found.retires_on else None
+        return self.ws.retires_on(self.ws.workload(workload_id))
 
     def models_in_use(self) -> list[str]:
         models = {self.ws.baseline_model(w) for w in self.ws.workload_rows}
@@ -257,6 +297,7 @@ class Results:
         return {
             r["contender_id"]: round_usd(now * (1 + r["cost_delta_pct"] / 100))
             for r in self.runs_for(workload_id)
+            if self.priced(r)
         }
 
     def scheduled(self) -> list[dict[str, Any]]:
@@ -304,6 +345,8 @@ class Results:
             )  # fmt: skip
         for contender_id in sorted({r["contender_id"] for r in self.runs}):
             moved = [r for r in self.runs if r["contender_id"] == contender_id]
+            if not all(self.plannable(r) for r in moved):
+                continue  # no projection without a price, or off the committed clouds
             workloads = [self.bench_workload[r["bench_id"]] for r in moved]
             total = current + sum(
                 costs[self.bench_workload[r["bench_id"]]] * r["cost_delta_pct"] / 100 for r in moved
@@ -351,8 +394,21 @@ class Results:
             ],
             "caching": {"system_prompt_share_of_input_pct": 0.0, "note": ""},
             "reasoning": [],
-            "notes": [],
+            "notes": self.cost_notes(),
+            "cloud_commits": list(self.ws.cost_terms().cloud_commits) or ["none"],
         }
+
+    def cost_notes(self) -> list[str]:
+        notes = []
+        if self.unpriced:
+            notes.append(
+                "Some models have no price yet, so their cost change is unknown and they are left "
+                "out of plans. Add prices under 'prices:' in modelsure.yaml, or 'self_hosting:' "
+                "for your own servers."
+            )
+        if self.allowed is not None:
+            notes.append("Plans use only models billed through your cloud commitments.")
+        return notes
 
     def plan(self, plan_id: str) -> dict[str, Any]:
         for plan in self.plans():
@@ -387,59 +443,48 @@ class Results:
         return out
 
     def export_diff(self, plan_id: str, fmt: str) -> str:
-        """The config change for a plan, in the same text the app shows for the demo."""
+        """The config change for a plan, from :func:`modelsure.export.render` (the CLI's too)."""
         plan = self.plan(plan_id)
-        moves = self.moves(plan)
         rows = []
-        for move in moves:
+        for move in self.moves(plan):
             to = self.ws.contender_row(move["to_contender_id"])
             workload = self.ws.workload(move["workload_id"])
             saving = self.ws.monthly_cost[workload["id"]] - self.per_contender_monthly(
                 workload["id"]
             ).get(to["id"], 0.0)
-            rows.append((workload, move["from_contender_id"], to["model_id"], saving))
+            rows.append((workload, move["from_contender_id"], to, saving))
         rows.sort(key=lambda r: (bool(r[0]["critical"]), -r[3], r[0]["id"]))
         total = len(self.ws.workload_rows)
         head = [
-            f"# modelsure export --diff {fmt} --plan {plan['id']}",
+            f"# modelsure export --format {fmt} --plan {plan['id']}",
             f"# {plan['label']}",
             f"# {len(rows)} of {total} workloads move · projected ${plan['monthly_usd']:,.2f} per "
             f"month · prices as of {dt.datetime.now(dt.UTC).date().isoformat()}",
             "# ModelSure does not apply this change. Review it and merge it in your repository.",
         ]
-        if not rows:
-            return "\n".join([*head, "# No workload moves under this plan.", ""])
-        if fmt == "litellm":
-            out = [*head, "--- a/config.yaml", "+++ b/config.yaml"]
-            for workload, old, new, _ in rows:
-                strict = " (strict, allowed drop 2)" if workload["critical"] else ""
-                out += [
-                    f"@@ model_list: {workload['id']}{strict} @@",
-                    f"   - model_name: {workload['id']}",
-                    "     litellm_params:",
-                    f"-      model: {old}",
-                    f"+      model: {new}",
-                ]
-            return "\n".join(out) + "\n"
-        out = [
-            *head,
-            "# One hunk per workload: replace the model string where the workload calls it.",
-        ]
-        for workload, old, new, _ in rows:
-            strict = " (strict, allowed drop 2)" if workload["critical"] else ""
-            out += [
-                f"--- a/{workload['id']}",
-                f"+++ b/{workload['id']}",
-                f"@@ {workload['id']}{strict} @@",
-                f'-    model="{old}",',
-                f'+    model="{new}",',
-            ]
-        return "\n".join(out) + "\n"
+        users: dict[str, set[str]] = {}
+        for workload in self.ws.workload_rows:
+            model = self.ws.baseline_model(workload)
+            if model:
+                users.setdefault(bare_model_id(model), set()).add(workload["id"])
+        moves = Moves(
+            [
+                Move(w["id"], old, to["model_id"], to.get("endpoint"), bool(w["critical"]))
+                for w, old, to, _ in rows
+            ],
+            "plan",
+            users,
+        )
+        return render(moves, self.ws.settings, fmt=fmt, header=head)
 
     def record_sign_off(
-        self, snapshot_id: str, plan_id: str, note: str, fmt: str
+        self, snapshot_id: str, plan_id: str, note: str, fmt: str, *, approver: Any = None
     ) -> dict[str, Any]:
-        """Record a decision on a plan. Only proven switches may be recorded."""
+        """Record a decision on a plan. Only proven switches may be recorded.
+
+        ``approver`` names who approved it (a person's name or role); without it, the signed-in
+        member is recorded.
+        """
         if snapshot_id != SNAPSHOT_ID:
             raise NotFound(f"Snapshot {snapshot_id} not found. Open the latest results instead.")
         if not note.strip():
@@ -459,13 +504,15 @@ class Results:
                 f"Only proven switches can be recorded; {', '.join(unproven)} "
                 "would move to a model that is not shown to be as good."
             )
+        named = str(approver).strip() if approver is not None else self.ws.principal.handle
+        require(bool(named) and len(named) <= 128, "Name who approves this, in 128 characters.")
         diff = self.export_diff(plan_id, fmt)
         row = self.ws.store.record_sign_off(
             self.ws.org_id,
             {
                 "snapshot_id": snapshot_id,
                 "plan_id": plan_id,
-                "approver": self.ws.principal.handle,
+                "approver": named,
                 "note": note.strip(),
                 "moves": moves,
                 "diff_format": fmt,
@@ -510,7 +557,8 @@ class Results:
                 "best_high_usd": best["monthly_usd"] if best else None,
                 "decided_saving_usd": round_usd(
                     sum(
-                        self.ws.monthly_cost[w] - self.per_contender_monthly(w).get(m["to"], 0.0)
+                        self.ws.monthly_cost[w]
+                        - self.per_contender_monthly(w).get(m["to"], self.ws.monthly_cost[w])
                         for w, m in decided.items()
                     )
                 ),
@@ -549,7 +597,7 @@ class Results:
         per = self.per_contender_monthly(wid)
         if decided:
             kind, pick = "decided", decided["to"]
-        elif retires and days_left is not None and days_left >= 0:
+        elif retires and days_left is not None:  # retiring, or already retired
             kind, pick = "retiring", (best or (ranked[0] if ranked else {})).get("contender_id")
         elif best:
             kind, pick = "better_option", best["contender_id"]

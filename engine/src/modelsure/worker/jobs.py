@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from modelsure.config import Settings
@@ -82,6 +82,17 @@ def choose_judge(ctx: JobContext, bench: Benchmark, contender_provider: str | No
 
 def _discover(ctx: JobContext, job: Job) -> dict[str, Any]:
     store, org_id = ctx.store, job.org_id
+    configured = ctx.settings.workloads
+    existing = {w["id"] for w in store.list_workloads(org_id)}
+    for source, into in configured.merges().items():
+        if source in existing and into in existing and source != into:
+            moved = store.merge_workload(org_id, source, into)
+            store.audit(
+                org_id,
+                "workloads.discovered",
+                f"Merged {moved} requests of {source} into {into} (merge_into in modelsure.yaml).",
+                refs=[source, into],
+            )
     found = []
     for workload in store.list_workloads(org_id):
         traffic = store.workload_traffic(org_id, workload["id"])
@@ -94,6 +105,11 @@ def _discover(ctx: JobContext, job: Job) -> dict[str, Any]:
         changes["streaming"] = (
             bool(traffic["streamed"]) and traffic["streamed"] * 2 >= traffic["requests"]
         )
+        own = configured.get(workload["id"])
+        if own.critical is not None:
+            changes["critical"] = own.critical
+        if own.description is not None:
+            changes["description"] = own.description
         store.update_workload(org_id, workload["id"], **changes)
         found.append(
             {"id": workload["id"], "requests": traffic["requests"], "bodies": traffic["bodies"]}
@@ -150,7 +166,10 @@ def _freeze(ctx: JobContext, job: Job) -> dict[str, Any]:
         )
     if not workload["baseline_model"]:
         raise JobError(f"Workload '{workload_id}' has no traffic yet.")
-    critical = bool(workload["critical"])
+    configured = settings.workloads.get(workload_id).critical
+    critical = bool(workload["critical"] if configured is None else configured)
+    if configured is not None and configured != bool(workload["critical"]):
+        store.update_workload(org_id, workload_id, critical=configured)
     margin = settings.stats.critical_margin_pts if critical else settings.stats.margin_pts
     version = store.next_bench_version(org_id, workload_id)
     try:
@@ -170,6 +189,8 @@ def _freeze(ctx: JobContext, job: Job) -> dict[str, Any]:
         )
     except ValueError as error:
         raise JobError(str(error)) from error
+    if len(bench.cases) < settings.bench.min_cases:
+        raise JobError(too_few_cases(store, org_id, workload_id, len(bench.cases), settings))
 
     info = ctx.catalogue.lookup(bench.baseline_model)
     baseline_id = bench.baseline_model
@@ -226,6 +247,35 @@ def _freeze(ctx: JobContext, job: Job) -> dict[str, Any]:
     # copy of the cases it uses.
     removed = store.drop_unretained_bodies(org_id, workload_id)
     return {"bench_id": bench.id, "cases": len(bench.cases), "bodies_deleted": removed}
+
+
+def too_few_cases(
+    store: Store, org_id: str, workload_id: str, cases: int, settings: Settings
+) -> str:
+    """Why a benchmark was not built, and roughly when there will be enough to build one."""
+    needed = settings.bench.min_cases
+    short = needed - cases
+    text = (
+        f"Not built: '{workload_id}' has {cases} usable test case{'s' if cases != 1 else ''} and "
+        f"an answer needs at least {needed}, so {short} more request{'s' if short != 1 else ''} "
+        "with their text kept are needed."
+    )
+    traffic = store.workload_traffic(org_id, workload_id)
+    first, last = traffic.get("first_ts"), traffic.get("last_ts")
+    if first and last and traffic["bodies"]:
+        days = max((last - first).total_seconds() / 86400, 1.0)
+        per_day = traffic["bodies"] / days
+        wait = max(1, round(short / per_day)) if per_day else None
+        if wait is not None:
+            when = (utcnow() + timedelta(days=wait)).date().isoformat()
+            text += (
+                f" At the current {per_day:.0f} a day that is about {wait} "
+                f"day{'s' if wait != 1 else ''} (around {when})."
+            )
+    return (
+        text + " To get there sooner, import past traffic with 'modelsure import' or raise "
+        "ingest.body_sample_rate."
+    )
 
 
 async def freeze_benchmark(ctx: JobContext, job: Job) -> dict[str, Any]:
@@ -381,6 +431,11 @@ async def run(ctx: JobContext, job: Job) -> dict[str, Any]:
     ]  # fmt: skip
     summary = result.summary()
     summary["noise_floor_cost_usd"] = round(noise_cost, 6)
+    bench_row = await asyncio.to_thread(store.get_benchmark, org_id, bench_id)
+    flags = speed_flags(settings, (bench_row or {}).get("workload_id"), summary["latency"])
+    if flags:
+        summary["latency"]["exceeds_slo"] = True
+        summary["speed_flags"] = flags
     await asyncio.to_thread(store.finish_run, org_id, run_id, summary, case_rows, outputs)
     if noise_cost:
         await asyncio.to_thread(
@@ -419,6 +474,33 @@ async def _ensure_noise_floor(
         baseline.cost(c.baseline.input_tokens, c.baseline.output_tokens)
         for c in bench.cases[:cases]
     )
+
+
+def speed_flags(settings: Settings, workload_id: str | None, latency: dict[str, Any]) -> list[str]:
+    """Sentences for each speed limit (``workloads.<id>.max_total_ms`` and
+    ``max_first_token_ms``) the tested model's slowest 5% go over.
+    """
+    if not workload_id:
+        return []
+    limits = settings.workloads.get(workload_id)
+    flags = []
+    total, first = latency.get("total_p95_ms"), latency.get("ttft_p95_ms")
+    if limits.max_total_ms is not None and total is not None and total > limits.max_total_ms:
+        flags.append(
+            f"The slowest 5% of answers take {_secs(total)}; this workload's limit is "
+            f"{_secs(limits.max_total_ms)}."
+        )
+    first_limit = limits.max_first_token_ms
+    if first_limit is not None and first is not None and first > first_limit:
+        flags.append(
+            f"The slowest 5% wait {_secs(first)} for the first word; this workload's limit "
+            f"is {_secs(first_limit)}."
+        )
+    return flags
+
+
+def _secs(ms: float) -> str:
+    return f"{ms / 1000:.1f} s" if ms >= 1000 else f"{ms:.0f} ms"
 
 
 HANDLERS: dict[str, Handler] = {

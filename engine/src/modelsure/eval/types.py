@@ -161,21 +161,40 @@ class WorkloadInfo:
 
 @dataclass(frozen=True)
 class ModelTarget:
-    """A model behind an OpenAI-compatible endpoint, with its prices (USD per million tokens)."""
+    """A model behind an OpenAI-compatible endpoint, with its prices (USD per million tokens).
+
+    Prices are ``None`` when nobody knows them (a self-hosted model before its cost is given):
+    such a target costs 0 in sums, and :attr:`priced` tells comparisons to say "unknown".
+    ``request_model`` is what is sent as ``model`` when it differs from ``model_id`` (an Azure
+    deployment name).
+    """
 
     model_id: str
     base_url: str
     api_key_env: str | None = None
     provider: str | None = None
     open_weight: bool | None = None
-    input_price_per_m: float = 0.0
-    output_price_per_m: float = 0.0
+    input_price_per_m: float | None = 0.0
+    output_price_per_m: float | None = 0.0
     max_concurrency: int = 8
     timeout_s: float = 120.0
+    request_model: str | None = None
+    endpoint: str | None = None
+    rpm: int | None = None
+    tpm: int | None = None
+
+    @property
+    def priced(self) -> bool:
+        return self.input_price_per_m is not None and self.output_price_per_m is not None
+
+    @property
+    def wire_model(self) -> str:
+        return self.request_model or self.model_id
 
     def cost(self, input_tokens: int, output_tokens: int) -> float:
         return (
-            input_tokens * self.input_price_per_m + output_tokens * self.output_price_per_m
+            input_tokens * (self.input_price_per_m or 0.0)
+            + output_tokens * (self.output_price_per_m or 0.0)
         ) / 1e6
 
 
@@ -280,6 +299,9 @@ class RunResult:
     started_at: str
     finished_at: str
     cases: list[CaseResult] = field(default_factory=list)
+    #: The current model's recorded tokens on the compared cases, so the cost change can be
+    #: worked out again once a missing price is known.
+    baseline_tokens: dict[str, int] = field(default_factory=dict)
 
     def summary(self) -> dict[str, Any]:
         """The result without per-case detail, as stored on the run row."""

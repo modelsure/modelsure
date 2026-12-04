@@ -6,8 +6,10 @@ import modelsure
 modelsure.init()          # reads MODELSURE_API_KEY and MODELSURE_ENDPOINT
 ```
 
-After `init()`, calls made with the OpenAI and Anthropic Python clients are captured, streams
-included, and so are GenAI spans from any OpenTelemetry instrumentation the app already runs.
+After `init()`, calls made with the OpenAI, Anthropic and Google Gen AI (`google-genai`) Python
+clients and boto3's Bedrock `converse` are captured, streams included, and so are GenAI spans from
+any OpenTelemetry instrumentation the app already runs. An installed LangChain instrumentor is
+turned on, so LangChain and LangGraph calls carry their run and node names.
 Every call is sent as metadata (model, tokens, time, workload); a capped share also keeps its prompt
 and answer, scrubbed of secrets and personal data before it leaves the process. Sending happens on a
 background thread: the SDK never raises into a model call and never waits on the network.
@@ -29,8 +31,9 @@ from .config import (
     DEFAULT_SAMPLE,
     resolve,
 )
+from .frameworks import instrument_frameworks_now
 from .instrument import instrument, wrap
-from .runtime import Runtime, workload
+from .runtime import Runtime, Status, workload
 from .scrub import Scrubber, scrub_text
 from .transport import TransportOptions
 
@@ -41,10 +44,12 @@ __all__ = [
     "ModelSureSpanProcessor",
     "Runtime",
     "Scrubber",
+    "Status",
     "flush",
     "init",
     "scrub_text",
     "shutdown",
+    "status",
     "workload",
     "wrap",
 ]
@@ -65,9 +70,11 @@ def init(
     scrub: bool | Scrubber | Iterable[Scrubber] = True,
     enabled: bool = True,
     *,
+    scrub_categories: Iterable[str] | None = None,
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
     instrument_clients: bool = True,
-    set_tracer_provider: bool = False,
+    instrument_frameworks: bool = True,
+    set_tracer_provider: bool | None = None,
     transport: TransportOptions | None = None,
 ) -> Runtime | None:
     """Start sending copies of model calls to ModelSure. Call once, at startup.
@@ -85,11 +92,18 @@ def init(
         scrub: Mask secrets and personal data (default). `False` turns it off; a function, or a
             list of them, adds your own masking after the built-in rules.
         enabled: `False` makes `init()` do nothing, for tests and local runs.
+        scrub_categories: Which personal data to mask besides secrets (always masked): any of
+            "payment", "government_ids", "contact", "network". Default: all but "network".
         max_body_bytes: Prompts and answers larger than this are sent as metadata only.
-        instrument_clients: Patch the OpenAI and Anthropic client classes. Turn off to opt in per
-            client with `wrap()`.
+        instrument_clients: Patch the OpenAI, Anthropic and Google Gen AI client classes, and
+            boto3's Bedrock runtime client. Turn off to opt in per client with `wrap()`.
+        instrument_frameworks: Turn on an installed LangChain instrumentor (OpenLLMetry's
+            `opentelemetry-instrumentation-langchain` or OpenInference's
+            `openinference-instrumentation-langchain`) so LangChain and LangGraph calls are seen
+            with their run and node names.
         set_tracer_provider: With no OpenTelemetry tracer provider set, create one carrying only
-            ModelSure's processor. Off by default: the SDK never takes over tracing unasked.
+            ModelSure's processor. `None` (default) does so only when a framework instrumentor
+            needs one; `False` never takes over tracing.
         transport: Queue, batch and retry limits.
 
     Returns:
@@ -111,6 +125,7 @@ def init(
         max_bodies_per_workload_per_day=max_bodies_per_workload_per_day,
         max_body_bytes=max_body_bytes,
         scrub=scrub,
+        scrub_categories=scrub_categories,
     )
     if settings.api_key is None and not settings.is_local:
         log.warning(
@@ -123,7 +138,10 @@ def init(
         previous.shutdown(timeout_s=2.0)
     if instrument_clients:
         instrument()
-    _attach_span_processor(create=set_tracer_provider)
+    frameworks = instrument_frameworks_now() if instrument_frameworks else []
+    _attach_span_processor(
+        create=bool(frameworks) if set_tracer_provider is None else set_tracer_provider
+    )
     if not _atexit_registered:
         atexit.register(shutdown, 2.0)
         _atexit_registered = True
@@ -134,6 +152,12 @@ def flush(timeout_s: float = 5.0) -> bool:
     """Send everything captured so far. True if it all went out within `timeout_s`."""
     rt = runtime.current()
     return rt.flush(timeout_s) if rt is not None else True
+
+
+def status() -> Status:
+    """Counts of calls sent, dropped and queued, and why calls were lost, if they were."""
+    rt = runtime.current()
+    return rt.status() if rt is not None else Status()
 
 
 def shutdown(timeout_s: float = 5.0) -> None:

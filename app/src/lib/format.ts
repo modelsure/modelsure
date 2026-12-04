@@ -33,9 +33,12 @@ export function fmtBracket(low: number, high: number, digits = 1): string {
   return `${fmtSigned(low, { digits, zero: '' })}, ${fmtSigned(high, { digits, zero: '' })}`;
 }
 
+/** A figure that was measured or priced; null, undefined and NaN were not. */
+const known = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v);
+
 /** Whole percent, signed: `−46%`, `+12%`, `0%`. */
-export function fmtPct(v: number): string {
-  return `${fmtSigned(v, { digits: 0 })}%`;
+export function fmtPct(v: number | null | undefined): string {
+  return known(v) ? `${fmtSigned(v, { digits: 0 })}%` : 'unknown';
 }
 
 /** `18,204`. */
@@ -197,22 +200,36 @@ function dollarsAbs(usd: number): string {
   return `$${fmtCount(Math.abs(round(usd, 0)))}`;
 }
 
-/** `about the same cost` (|x| < 2) · `49% cheaper` · `48% pricier`. */
-export function costWords(pct: number): string {
+/**
+ * A cost figure the engine could not work out (no price for the model) arrives as null. It reads as unknown, never
+ * as "about the same": an unknown price is not a price of zero.
+ */
+export const COST_UNKNOWN = 'cost unknown';
+
+/** A run's cost change in percent, or null when a model has no known price (`price_known: false`). */
+export function runCostPct(run: { cost_delta_pct: number; price_known?: boolean }): number | null {
+  return run.price_known === false ? null : run.cost_delta_pct;
+}
+
+/** `about the same cost` (|x| < 2) · `49% cheaper` · `48% pricier` · `cost unknown`. */
+export function costWords(pct: number | null | undefined): string {
+  if (!known(pct)) return COST_UNKNOWN;
   const r = round(pct, 0);
   if (Math.abs(r) < 2) return 'about the same cost';
   return r < 0 ? `${Math.abs(r)}% cheaper` : `${r}% pricier`;
 }
 
-/** Cost words inside a sentence: `49% cheaper` · `costs 48% more` · `about the same cost`. */
-export function costPhrase(pct: number): string {
+/** Cost words inside a sentence: `49% cheaper` · `costs 48% more` · `about the same cost` · `cost unknown`. */
+export function costPhrase(pct: number | null | undefined): string {
+  if (!known(pct)) return COST_UNKNOWN;
   const r = round(pct, 0);
   if (Math.abs(r) < 2) return 'about the same cost';
   return r < 0 ? `${Math.abs(r)}% cheaper` : `costs ${r}% more`;
 }
 
-/** `saves about $276 a month` · `about $128 more a month` · `about the same cost` (|s| < 1). */
-export function moneyWords(savingUsd: number): string {
+/** `saves about $276 a month` · `about $128 more a month` · `about the same cost` (|s| < 1) · `cost unknown`. */
+export function moneyWords(savingUsd: number | null | undefined): string {
+  if (!known(savingUsd)) return COST_UNKNOWN;
   if (Math.abs(savingUsd) < 1) return 'about the same cost';
   return savingUsd > 0 ? `saves about ${dollarsAbs(savingUsd)} a month` : `about ${dollarsAbs(savingUsd)} more a month`;
 }

@@ -20,6 +20,7 @@ import { cellKey, parseSel, toCell, toMatrix, toSources, toWorkload } from '../.
 import { planBill, planForContender } from '../../lib/plans';
 import { useTitle } from '../../lib/useTitle';
 import { useReloadable } from '../../data/hooks';
+import { notTestable } from '../../lib/modality';
 import { AddContenderDialog } from './AddContenderDialog';
 import { MatrixHeader } from './MatrixHeader';
 import { buildMatrix, heldRuns, loadMatrix, priceText, verdictCounts, type MatrixData } from './model';
@@ -50,7 +51,7 @@ export default function VerdictsScreen() {
   return (
     <div className="page">
       <Verdicts data={res.data} action={action} sel={parseSel(params.get('sel'))} />
-      <AddContenderDialog open={adding} onClose={close} contenders={res.data.contenders} onStarted={res.reload} />
+      <AddContenderDialog open={adding} onClose={close} contenders={res.data.contenders} onChanged={res.reload} />
     </div>
   );
 }
@@ -210,7 +211,7 @@ function Grid({ data, sel, scale }: { data: MatrixData; sel: Set<string>; scale:
               <th key={c.id} className="ct" scope="col">
                 {c.label}
                 <span className="sub">{priceText(c)}</span>
-                <span className="sub">{c.price_source === 'illustrative' ? 'illustrative price' : 'verified price'}</span>
+                <span className="sub">{c.price_known === false ? 'Cost unknown' : c.price_source === 'illustrative' ? 'illustrative price' : 'verified price'}</span>
               </th>
             ))}
           </tr>
@@ -230,6 +231,7 @@ function Grid({ data, sel, scale }: { data: MatrixData; sel: Set<string>; scale:
                   </div>
                 </Detailed>
                 {!m.sharedBaseline && row.baseline && <div className="wl-meta">current model <span className="mono">{row.baseline.label}</span></div>}
+                {notTestable(row.workload) && <div className="wl-gap">{notTestable(row.workload)}</div>}
                 {status.get(row.workload.id) && <div className="wl-status">{status.get(row.workload.id)}</div>}
                 {signed.get(row.workload.id) && (() => {
                   const so = signed.get(row.workload.id)!;

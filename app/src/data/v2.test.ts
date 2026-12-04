@@ -13,7 +13,7 @@ describe('v2 data source', () => {
     expect(s.member.role).toBe('admin');
     const cloud = await new FixtureDataSource('first-run', { mode: 'cloud' }).getSession();
     expect(cloud.deployment.mode).toBe('cloud');
-    expect(cloud.deployment.ingest_url).toBe('https://app.modelsure.dev/otlp/v1/traces');
+    expect(cloud.deployment.ingest_url).toBe('https://ingest.us.modelsure.dev/ingest/v1/traces');
     expect(cloud.deployment.provider_keys.every((k) => k.storage === 'encrypted' && k.last4?.length === 4)).toBe(true);
     const rev = await new FixtureDataSource('fleet-cost', { as: 'reviewer' }).getSession();
     expect(rev.member.role).toBe('reviewer');

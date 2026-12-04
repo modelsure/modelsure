@@ -8,15 +8,13 @@ and strict about the ones read here.
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-SCHEMA = "modelsure.feed/v1"
+from modelsure.feed.resolve import NameIndex, parse
 
-#: Prefixes that routers and clouds put in front of a model id: `openai/gpt-4o`,
-#: `us.anthropic.claude-…`.
-_REGION_PREFIXES = ("us.", "eu.", "apac.", "global.", "jp.", "au.", "ca.")
+SCHEMA = "modelsure.feed/v1"
 
 
 class FeedFormatError(ValueError):
@@ -33,11 +31,20 @@ class PricePoint:
 
 
 @dataclass(frozen=True, slots=True)
+class HostedPrice(PricePoint):
+    """A model's list price on one host (`bedrock`, `vertex`, `fireworks`, …)."""
+
+    host: str = "provider_api"
+
+
+@dataclass(frozen=True, slots=True)
 class Price(PricePoint):
-    """A model's list price on its provider's own API, as of one day."""
+    """A model's list price on its main host (`host`), as of one day, with other hosts' prices."""
 
     batch_discount: float | None = None
     confirmed: bool = True
+    host: str = "provider_api"
+    hosted: tuple[HostedPrice, ...] = ()
 
     def cost(self, input_tokens: int, output_tokens: int, cached_tokens: int = 0) -> float:
         """US dollars for one request, where `cached_tokens` is the part of `input_tokens` cached.
@@ -102,6 +109,45 @@ class Model:
 
 
 @dataclass(frozen=True)
+class Resolution:
+    """What a name refers to: the model (or None), the host its spelling names, and help.
+
+    `suggestions` lists close model ids when nothing matched ("did you mean …"); `hint` explains
+    names that cannot be resolved by spelling alone, such as Bedrock application profiles.
+    """
+
+    name: str
+    model: Model | None
+    host: str | None = None
+    suggestions: tuple[str, ...] = ()
+    hint: str | None = None
+
+    def problem(self) -> str:
+        """A one-line explanation for an unrecognised name."""
+        if self.hint:
+            return self.hint
+        if self.suggestions:
+            names = ", ".join(self.suggestions)
+            return f"'{self.name}' is not in the model feed. Did you mean {names}?"
+        return f"'{self.name}' is not in the model feed."
+
+
+def host_slug(name: str | None) -> str:
+    """The host a feed price label names: `Bedrock (us-east)` → `bedrock`, `provider API` →
+    `provider_api`.
+    """
+    label = (name or "").lower()
+    for marker, slug in (
+        ("bedrock", "bedrock"), ("vertex", "vertex"), ("azure", "azure"),
+        ("fireworks", "fireworks"), ("together", "together"), ("groq", "groq"),
+        ("openrouter", "openrouter"), ("nvidia", "nvidia"),
+    ):  # fmt: skip
+        if marker in label:
+            return slug
+    return "provider_api"
+
+
+@dataclass(frozen=True)
 class Feed:
     """A verified model feed and where it came from.
 
@@ -115,15 +161,19 @@ class Feed:
     events: tuple[Event, ...]
     origin: str = "bundled"
     notice: str | None = None
-    _index: dict[str, Model] = field(default_factory=dict, repr=False, compare=False)
+    _by_id: dict[str, Model] = field(default_factory=dict, repr=False, compare=False)
+    _names: dict[str, NameIndex] = field(default_factory=dict, repr=False, compare=False)
     _events_by_model: dict[str, tuple[Event, ...]] = field(
         default_factory=dict, repr=False, compare=False
     )
 
     def __post_init__(self) -> None:
+        names: dict[str, str] = {}
         for model in self.models:
+            self._by_id.setdefault(model.id, model)
             for name in (model.id, *model.aliases):
-                self._index.setdefault(name.lower(), model)
+                names.setdefault(name.lower(), model.id)
+        self._names["all"] = NameIndex(names)
         grouped: dict[str, list[Event]] = {}
         for event in self.events:
             grouped.setdefault(event.model, []).append(event)
@@ -149,33 +199,61 @@ class Feed:
     def find(self, name: str) -> Model | None:
         """The model an id, alias or routed name refers to, or None.
 
-        Accepts what people write in code and config: `gpt-4o`, `gpt-4o-2024-11-20`,
-        `openai/gpt-4o`, `vertex_ai/gemini-3.6-flash`, `bedrock/us.anthropic.claude-…`.
-        Case is ignored.
+        Accepts what people write in code and config: `gpt-4o`, `openai/gpt-4o`,
+        `vertex_ai/gemini-3.6-flash`, `bedrock/us.anthropic.claude-…-v1:0`, `gemma4:31b`. See
+        :mod:`modelsure.feed.resolve`.
         """
-        for candidate in _spellings(name.strip().strip("\"'").lower()):
-            model = self._index.get(candidate)
-            if model is not None:
-                return model
-        return None
+        return self.resolve(name).model
 
-    def price(self, model_id: str, on: dt.date | None = None) -> Price | None:
+    def resolve(self, name: str) -> Resolution:
+        """The model `name` refers to, the host its spelling names, and suggestions if unknown."""
+        spelling = parse(name)
+        index = self._names["all"]
+        found = index.lookup(spelling)
+        if found is not None:
+            model = self._by_id[found]
+            host = spelling.host
+            if host == "provider_api" and model.hosts and host not in model.hosts:
+                host = None  # `openai/gpt-oss-120b` is the model's own name, not OpenAI's API
+            return Resolution(name, model, host)
+        return Resolution(name, None, spelling.host, tuple(index.suggest(spelling)), spelling.hint)
+
+    def price(
+        self, model_id: str, on: dt.date | None = None, *, host: str | None = None
+    ) -> Price | None:
         """The list price of `model_id` (any spelling `find` accepts) on day `on`, default today.
 
-        Applies dated price changes on the provider's API, so asking about 2027-01-02 returns the
-        new gemini-3.6-flash price. None when the model is unknown or the feed has no price for it.
-        Use this for cost estimates; a team's own negotiated prices belong in their config, not
-        here.
+        `host` picks that host's price when the feed has one (`bedrock`, `vertex`, `openrouter`,
+        …); without it, or when the feed has none for that host, the main list price is used.
+        A model on your own servers (`self_hosted`) has no list price: the answer is None.
+        Dated price changes on that host apply, so asking about 2027-01-02 returns the new
+        gemini-3.6-flash price. Use this for cost estimates; a team's own negotiated prices
+        belong in their config, not here.
         """
-        model = self.find(model_id)
-        if model is None or model.prices is None:
+        resolution = self.resolve(model_id)
+        model = resolution.model
+        host = host or resolution.host
+        if model is None or model.prices is None or host == "self_hosted":
             return None
         on = on or dt.date.today()
         current = model.prices
+        hosted = next((h for h in current.hosted if h.host == host), None)
+        if hosted is not None and host != current.host:
+            current = Price(
+                input_per_m=hosted.input_per_m,
+                output_per_m=hosted.output_per_m,
+                cached_input_per_m=None,
+                batch_discount=current.batch_discount,
+                confirmed=current.confirmed,
+                host=hosted.host,
+                hosted=current.hosted,
+            )
         for event in self.events_for(model.id):
             if event.kind != "price_change" or event.date > on or event.price_to is None:
                 continue
-            if "provider_api" not in event.where:
+            if current.host not in event.where and not (
+                current.host == "provider_api" and "provider_api" in event.where
+            ):
                 continue
             to = event.price_to
             current = Price(
@@ -184,6 +262,8 @@ class Feed:
                 cached_input_per_m=to.cached_input_per_m,
                 batch_discount=current.batch_discount,
                 confirmed=event.confirmed,
+                host=current.host,
+                hosted=current.hosted,
             )
         return current
 
@@ -202,22 +282,20 @@ class Feed:
         model = self.find(model_id)
         return list(model.replacements) if model else []
 
-    def events_for(self, model_id: str) -> list[Event]:
-        """Every event for a model, oldest first."""
+    def events_for(self, model_id: str, *, host: str | None = None) -> list[Event]:
+        """Every event for a model, oldest first.
+
+        With `host` (`azure`, `bedrock`, `vertex`, `provider_api`, …), only events that apply
+        there: Azure retires models on other days than the provider's own API. A model on your
+        own servers (`self_hosted`, `hugging_face`) is never retired by anyone else.
+        """
         model = self.find(model_id)
-        return list(self._events_by_model.get(model.id, ())) if model else []
-
-
-def _spellings(name: str) -> Iterable[str]:
-    yield name
-    if "/" in name:
-        name = name.rsplit("/", 1)[1]
-        yield name
-    for prefix in _REGION_PREFIXES:
-        if name.startswith(prefix):
-            yield name.removeprefix(prefix)
-    if ":" in name:
-        yield name.split(":", 1)[0]  # gemini-3.6-flash:generateContent in a REST URL
+        events = list(self._events_by_model.get(model.id, ())) if model else []
+        if host is None:
+            return events
+        if host in ("self_hosted", "hugging_face"):
+            return [e for e in events if e.kind == "release"]
+        return [e for e in events if not e.where or host in e.where]
 
 
 def _day(value: str | None) -> dt.date | None:
@@ -245,6 +323,13 @@ def _model(m: Mapping[str, Any]) -> Model:
             cached_input_per_m=None if cached is None else float(cached),
             batch_discount=p.get("batch_discount"),
             confirmed=bool(p.get("confirmed", True)),
+            host=host_slug(p.get("where")),
+            hosted=tuple(
+                HostedPrice(
+                    float(h["input_per_m"]), float(h["output_per_m"]), host=host_slug(h["host"])
+                )
+                for h in p.get("hosted") or ()
+            ),
         )
     return Model(
         id=m["id"],

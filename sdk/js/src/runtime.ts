@@ -7,9 +7,10 @@
  */
 
 import type { Settings, TransportOptions } from "./config.js";
-import { jsonable, toWire, workloadKey, type Call } from "./record.js";
+import { promptFingerprint, toolNames } from "./fingerprint.js";
+import { jsonable, toWire, type Call } from "./record.js";
 import { BodySampler } from "./sampling.js";
-import { Transport } from "./transport.js";
+import { Transport, type Status } from "./transport.js";
 import { VERSION } from "./version.js";
 
 type Lazy<T> = T | (() => T);
@@ -19,8 +20,8 @@ export interface CaptureBody {
   messages?: Lazy<unknown>;
   /** The answer text. A function is called only when the body is kept. */
   content?: Lazy<string | undefined>;
-  /** System prompt, for grouping calls into workloads before they are named. */
-  system?: unknown;
+  /** The system prompt as text, for the workload fingerprint. Never sent on its own. */
+  system?: string;
   /** Sampling key; the trace id when there is one, so spans of one trace agree. */
   sampleKey?: string;
   /** A workload named on the call itself; wins over the client's and `init()`'s. */
@@ -52,19 +53,26 @@ export class Runtime {
     try {
       call.workload = body.workload ?? call.workload ?? this.settings.workload;
       call.tags = { ...this.settings.tags, ...call.tags };
-      const key = workloadKey(call.workload, body.system, call.tools);
-      call.keepBody = this.sampler.keep(key, body.sampleKey ?? call.id);
+      if (call.tools) call.tools = jsonable(call.tools) as unknown[];
+      // Every call carries its fingerprint, so one sent without its prompt still joins its workload
+      // on the server, and the daily cap counts per workload even when the app names none.
+      call.fingerprint = promptFingerprint(body.system ?? "", toolNames(call.tools));
+      call.keepBody = this.sampler.keep(call.workload || `fp:${call.fingerprint}`, body.sampleKey ?? call.id);
       if (call.keepBody) {
         const messages = body.messages === undefined ? [] : resolveLazy(body.messages);
         const content = body.content === undefined ? undefined : resolveLazy(body.content);
         call.messages = (jsonable(messages) as unknown[] | undefined) ?? [];
         call.content = typeof content === "string" ? content : undefined;
       }
-      if (call.tools) call.tools = jsonable(call.tools) as unknown[];
       this.transport.submit(call);
     } catch {
       // Capturing must never break the app.
     }
+  }
+
+  /** How many calls were sent, dropped and are waiting, and why calls were last dropped. */
+  status(): Status {
+    return this.transport.status();
   }
 
   flush(timeoutMs?: number): Promise<boolean> {

@@ -7,23 +7,25 @@ import { ErrorLine } from '../../components/EmptyState';
 import { SkeletonRows } from '../../components/SkeletonRows';
 import { useDataSource } from '../../data/context';
 import type { RunProgress } from '../../data/DataSource';
+import { useReloadable } from '../../data/hooks';
 import { useData } from '../../data/useData';
 import { fmtCount, fmtDate, fmtPrice } from '../../lib/format';
+import { notTestable } from '../../lib/modality';
 
 /**
  * Adds a model to compare. Lists models from the model feed that are not compared yet. Against `modelsure serve`
- * (runs capability on) "Add and test" adds them and tests every current benchmark; otherwise it shows the
- * `modelsure run --models …` command (alias of --contenders) to run from a terminal.
+ * (runs capability on) "Add and test" adds them and tests every current benchmark of a text workload; otherwise it
+ * shows the `modelsure run --models …` command (alias of --contenders) to run from a terminal.
  */
-export function AddContenderDialog({ open, onClose, contenders, onStarted }: {
+export function AddContenderDialog({ open, onClose, contenders, onChanged }: {
   open: boolean;
   onClose: () => void;
   contenders: Contender[];
-  /** Called once runs are queued, so the screen can reload when they finish. */
-  onStarted?: () => void;
+  /** Called after every attempt to add (it may have half worked) and when runs finish, so the screen reloads. */
+  onChanged?: () => void;
 }) {
   const ds = useDataSource();
-  const models = useData((ds) => (open ? ds.getModels() : Promise.resolve(null)), [open]);
+  const models = useReloadable((ds) => (open ? ds.getModels() : Promise.resolve(null)), [open]);
   const caps = useData((ds) => Promise.resolve(ds.capabilities()), []);
   const [picked, setPicked] = useState<string[]>([]);
   const present = useMemo(() => new Set(contenders.map((c) => c.model_id)), [contenders]);
@@ -38,18 +40,21 @@ export function AddContenderDialog({ open, onClose, contenders, onStarted }: {
   const addAndTest = async () => {
     setBusy(true);
     setError(null);
+    const added: Contender[] = [];
     try {
-      const added = [];
       for (const id of picked) added.push(await ds.addContender({ modelId: id }));
-      const benchIds = [...new Set((await ds.getWorkloads()).map((w) => w.current_bench_id).filter(Boolean))];
-      if (!benchIds.length) throw new Error('The models are added, but no workload has a benchmark to test them on yet. Finish setup on Home first.');
+      const workloads = (await ds.getWorkloads()).filter((w) => !notTestable(w));
+      const benchIds = [...new Set(workloads.map((w) => w.current_bench_id).filter(Boolean))];
+      if (!benchIds.length) throw new Error('The models are added, but no text workload has a benchmark to test them on yet. Finish setup on Home first.');
       const started = await ds.startRun({ benchIds, contenderIds: added.map((c) => c.id) });
       setRuns(started.runs);
-      setPicked([]);
-      onStarted?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      // Show what is true now, even after a failure: models that were added leave the list and the screen reloads.
+      setPicked((p) => p.filter((id) => !added.some((c) => c.model_id === id)));
+      models.reload();
+      onChanged?.();
       setBusy(false);
     }
   };
@@ -62,11 +67,11 @@ export function AddContenderDialog({ open, onClose, contenders, onStarted }: {
     const t = setInterval(() => {
       ds.listRuns({ ids }).then((next) => {
         setRuns(next);
-        if (!next.some((r) => r.state === 'queued' || r.state === 'running')) onStarted?.();
+        if (!next.some((r) => r.state === 'queued' || r.state === 'running')) onChanged?.();
       }).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
     }, 2000);
     return () => clearInterval(t);
-  }, [pending, runs, ds, onStarted]);
+  }, [pending, runs, ds, onChanged]);
 
   const close = () => { setRuns(null); setError(null); onClose(); };
 

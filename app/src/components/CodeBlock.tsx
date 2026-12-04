@@ -21,7 +21,7 @@ export function CodeBlock({ title, code }: { title: string; code: string }) {
         <span className="mono">{title}</span>
         <CopyButton text={code} />
       </figcaption>
-      <pre tabIndex={0}>
+      <pre dir="auto" tabIndex={0}>
         <code>
           {lines.map((l, i) => {
             const kind = lineKind(l);

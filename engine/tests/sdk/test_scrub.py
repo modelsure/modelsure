@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from modelsure.sdk.scrub import RULES, as_scrubbers, scrub_text, scrub_value
+from modelsure.sdk.scrub import RULES, as_scrubbers, rules_for, scrub_text, scrub_value
 
 VECTORS = json.loads(
     (Path(__file__).parents[3] / "sdk" / "test-vectors" / "scrub.json").read_text(encoding="utf-8")
@@ -15,14 +15,20 @@ VECTORS = json.loads(
 
 
 @pytest.mark.parametrize("vector", VECTORS, ids=[v["name"] for v in VECTORS])
-def test_shared_vector(vector: dict[str, str]) -> None:
-    assert scrub_text(vector["input"]) == vector["expected"]
+def test_shared_vector(vector: dict[str, object]) -> None:
+    rules = rules_for(vector["categories"]) if "categories" in vector else None  # type: ignore[arg-type]
+    assert scrub_text(str(vector["input"]), rules=rules) == vector["expected"]
 
 
 @pytest.mark.parametrize("vector", VECTORS, ids=[v["name"] for v in VECTORS])
-def test_scrubbing_twice_changes_nothing(vector: dict[str, str]) -> None:
-    once = scrub_text(vector["input"])
+def test_scrubbing_twice_changes_nothing(vector: dict[str, object]) -> None:
+    once = scrub_text(str(vector["input"]))
     assert scrub_text(once) == once
+
+
+def test_unknown_categories_are_refused() -> None:
+    with pytest.raises(ValueError, match="Use any of: secrets, payment"):
+        rules_for(["passwords"])
 
 
 def test_rule_names_are_unique() -> None:

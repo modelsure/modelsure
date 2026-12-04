@@ -12,10 +12,11 @@ import logging
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any
 
 from .config import Settings
-from .record import Call, jsonable, to_wire, workload_key
+from .record import Call, jsonable, to_wire, workload_fingerprint
 from .sampling import BodySampler
 from .transport import Transport, TransportOptions
 
@@ -42,6 +43,16 @@ def workload(name: str) -> Iterator[None]:
         _workload.reset(token)
 
 
+@dataclass(frozen=True)
+class Status:
+    """What happened to captured calls so far. `last_error` says why calls were lost, if any."""
+
+    sent: int = 0
+    dropped: int = 0
+    queued: int = 0
+    last_error: str | None = None
+
+
 class Runtime:
     """One configured SDK instance. `init()` makes one and installs it as the current one."""
 
@@ -63,21 +74,29 @@ class Runtime:
         call: Call,
         *,
         messages: Any = None,
-        system: Any = None,
+        system: str = "",
         content: Any = None,
         sample_key: str | None = None,
         explicit_workload: str | None = None,
+        framework_workload: str | None = None,
+        body: bool = True,
     ) -> None:
         """Count one call, keep its body if sampled, and queue it. Never raises.
 
         `messages` and `content` may be functions, called only when the body is kept, so the
-        cost of reading a body is paid for the sampled share alone.
+        cost of reading a body is paid for the sampled share alone. `system` is the system prompt
+        as text; only its fingerprint is sent unless the body is kept. `framework_workload` is
+        the name LangChain or agent spans around the call give; `with workload()` beats it.
+        `body=False` says the prompt and answer cannot be read (sent as metadata only).
         """
         try:
-            call.workload = explicit_workload or _workload.get() or self.settings.workload
+            call.workload = (
+                explicit_workload or _workload.get() or framework_workload or self.settings.workload
+            )
             call.tags = {**self.settings.tags, **call.tags}
-            key = workload_key(call.workload, system, call.tools)
-            call.keep_body = self.sampler.keep(key, sample_key or call.id)
+            call.fingerprint = workload_fingerprint(system, call.tools)
+            key = call.workload or f"fp:{call.fingerprint}"
+            call.keep_body = body and self.sampler.keep(key, sample_key or call.id)
             if call.keep_body:
                 messages = messages() if callable(messages) else messages
                 content = content() if callable(content) else content
@@ -93,10 +112,20 @@ class Runtime:
 
     def _serialize(self, call: Call) -> dict[str, Any]:
         s = self.settings
-        return to_wire(call, scrub=s.scrub, scrubbers=s.scrubbers, max_body_bytes=s.max_body_bytes)
+        return to_wire(
+            call,
+            scrub=s.scrub,
+            scrubbers=s.scrubbers,
+            max_body_bytes=s.max_body_bytes,
+            rules=s.scrub_rules,
+        )
 
     def flush(self, timeout_s: float = 5.0) -> bool:
         return self.transport.flush(timeout_s)
+
+    def status(self) -> Status:
+        t = self.transport
+        return Status(sent=t.sent, dropped=t.dropped, queued=t.queued, last_error=t.last_error)
 
     def shutdown(self, timeout_s: float = 5.0) -> None:
         self.transport.shutdown(timeout_s)

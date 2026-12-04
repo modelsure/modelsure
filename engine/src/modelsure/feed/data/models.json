@@ -8320,7 +8320,9 @@
       "verified_on": "2026-12-04"
     },
     {
-      "aliases": [],
+      "aliases": [
+        "qwen3.6:27b"
+      ],
       "context_tokens": 262144,
       "deprecation_note": null,
       "family": "Qwen3.6",
@@ -8358,7 +8360,10 @@
       "verified_on": "2026-12-04"
     },
     {
-      "aliases": [],
+      "aliases": [
+        "qwen3.6:35b",
+        "qwen3.6-35b"
+      ],
       "context_tokens": 262144,
       "deprecation_note": null,
       "family": "Qwen3.6",
@@ -8533,7 +8538,10 @@
       "verified_on": "2026-12-04"
     },
     {
-      "aliases": [],
+      "aliases": [
+        "qwen4:35b",
+        "qwen4-35b"
+      ],
       "context_tokens": 1048576,
       "deprecation_note": null,
       "family": "Qwen4",
@@ -11614,7 +11622,11 @@
       "verified_on": "2026-12-04"
     },
     {
-      "aliases": [],
+      "aliases": [
+        "gemma-4-26b",
+        "gemma-4-26b-it",
+        "gemma4:26b"
+      ],
       "context_tokens": 262144,
       "deprecation_note": null,
       "family": "Gemma 4",
@@ -11661,7 +11673,10 @@
       "verified_on": "2026-12-04"
     },
     {
-      "aliases": [],
+      "aliases": [
+        "gemma-4-31b",
+        "gemma4:31b"
+      ],
       "context_tokens": 262144,
       "deprecation_note": null,
       "family": "Gemma 4",

@@ -37,19 +37,11 @@ export const STATUS_MEANING: Record<Source['status'], string> = {
 
 export interface WayIn { id: string; name: string; title: string; code: string; slug: string }
 
-/** Ways in, one snippet each, as the docs' "Connect your stack" pages give them. */
+/** History imports beyond one file, one command each, as `modelsure import` reads them. */
 export const WAYS_IN: WayIn[] = [
-  { id: 'jsonl', name: 'JSONL file', title: 'terminal', code: 'modelsure import traces.jsonl', slug: 'jsonl' },
-  { id: 'litellm-otel', name: 'LiteLLM proxy (otel callback)', title: 'config.yaml (LiteLLM)', code: 'litellm_settings:\n  callbacks: ["otel"]\n# proxy environment\n# OTEL_EXPORTER="otlp_http"\n# OTEL_ENDPOINT="http://localhost:4318/v1/traces"', slug: 'litellm-otel' },
-  { id: 'litellm-logs', name: 'LiteLLM logs in a bucket', title: 'terminal', code: 'modelsure import s3://litellm-logs-prod/litellm/', slug: 'litellm-logs' },
-  { id: 'sdk', name: 'OpenAI, Anthropic or Gemini SDK, LangChain', title: 'Python', code: 'import modelsure\n\nmodelsure.init()', slug: 'openai-sdk' },
-  { id: 'langfuse', name: 'Langfuse', title: 'terminal', code: 'modelsure import langfuse', slug: 'langfuse' },
-  { id: 'langsmith', name: 'LangSmith', title: 'terminal', code: 'modelsure import langsmith:product-api', slug: 'langsmith' },
-  { id: 'braintrust', name: 'Braintrust', title: 'terminal', code: 'modelsure import braintrust:support-bot', slug: 'braintrust' },
-  { id: 'phoenix', name: 'Phoenix', title: 'terminal', code: 'modelsure import phoenix:default', slug: 'phoenix' },
-  { id: 'bedrock', name: 'AWS Bedrock invocation logs', title: 'terminal', code: 'modelsure import s3://<bucket>/<prefix>/', slug: 'bedrock' },
-  { id: 'vertex', name: 'Google Vertex AI request-response logs', title: 'terminal', code: 'modelsure import gs://<bucket>/<prefix>/', slug: 'vertex' },
-  { id: 'azure', name: 'Azure OpenAI (APIM logs)', title: 'terminal', code: 'modelsure import apim-llm-logs.jsonl', slug: 'azure-openai' },
+  { id: 'folder', name: 'A folder of exports, or a glob', title: 'terminal', code: 'modelsure import ./exports/\nmodelsure import "exports/*.jsonl"', slug: 'jsonl' },
+  { id: 'litellm-s3', name: 'LiteLLM logs in S3', title: 'terminal', code: 'modelsure import s3://litellm-logs-prod/litellm/', slug: 'litellm-logs' },
+  { id: 'litellm-gcs', name: 'LiteLLM logs in Google Cloud Storage', title: 'terminal', code: 'modelsure import gs://litellm-logs-prod/litellm/', slug: 'litellm-logs' },
 ];
 
 export function wayInUrl(w: WayIn): string {

@@ -1,9 +1,13 @@
-"""OpenAI chat-completions request and response pairs, one per line.
+"""OpenAI chat-completions calls, one per line, in either of two shapes.
 
-Each line is ``{"request": {...}, "response": {...}}`` where ``request`` is the body sent to
-``/v1/chat/completions`` and ``response`` the ``chat.completion`` object that came back. The
-Batch API output shape (``"response": {"body": {...}}``) is accepted too. Optional top-level
-``ts``, ``latency_ms``, ``workload`` and ``metadata`` fill in what the bodies cannot.
+* Pairs: ``{"request": {...}, "response": {...}}`` where ``request`` is the body sent to
+  ``/v1/chat/completions`` and ``response`` the ``chat.completion`` object that came back. The
+  Batch API output shape (``"response": {"body": {...}}``) is accepted too.
+* Flat: the request body itself with the answer beside it, ``{"model", "messages", ...,
+  "response": {"choices": [...], "usage": {...}}}``, as most gateways and notebooks log it.
+
+Optional top-level ``id``, ``ts`` (or ``timestamp``), ``latency_ms``, ``workload`` and
+``metadata`` (``metadata.workload`` names the workload) fill in what the bodies cannot.
 """
 
 from __future__ import annotations
@@ -24,14 +28,30 @@ from modelsure.ingest.record import (
 )
 
 
+def is_openai_call(item: dict[str, Any]) -> bool:
+    """True for a pair, or for a flat line whose ``response`` is a chat completion."""
+    if isinstance(item.get("request"), dict):
+        return True
+    response = item.get("response")
+    return "messages" in item and isinstance(response, dict) and "choices" in response
+
+
 def parse_openai_pair(item: Any) -> RequestRecord:
-    if not isinstance(item, dict) or not isinstance(item.get("request"), dict):
-        raise RecordError('expected {"request": {...}, "response": {...}}')
-    request = item["request"]
-    request = request.get("body", request) if "messages" not in request else request
+    """One call in either shape (see the module docstring) as a record."""
+    if not isinstance(item, dict) or not (
+        isinstance(item.get("request"), dict) or "messages" in item
+    ):
+        raise RecordError(
+            'expected {"model", "messages", "response"} or {"request": {...}, "response": {...}}'
+        )
+    request: dict[str, Any] = item["request"] if isinstance(item.get("request"), dict) else item
+    if "messages" not in request and isinstance(request.get("body"), dict):
+        request = request["body"]
     response = item.get("response") or {}
     if isinstance(response, dict) and isinstance(response.get("body"), dict):
         response = response["body"]
+    if not isinstance(response, dict):
+        response = {"choices": [{"message": {"content": text_of(response)}}]}
     model = response.get("model") or request.get("model")
     if not model:
         raise RecordError("no model in the request or response")
@@ -43,7 +63,7 @@ def parse_openai_pair(item: Any) -> RequestRecord:
     content = message.get("content")
     created = response.get("created")
     return RequestRecord(
-        ts=to_datetime(item.get("ts") or created),
+        ts=to_datetime(item.get("ts") or item.get("timestamp") or created),
         model=str(model),
         provider=item.get("provider") or "openai",
         messages=normalise_messages(request.get("messages")),

@@ -106,7 +106,7 @@ def test_import_compare_and_decide(client: TestClient, store: Store, settings: S
     )  # fmt: skip
 
     diff = send(client, "export-diff", {"planId": "cheapest-safe", "format": "litellm"})
-    assert "-      model: fake-base" in diff and "+      model: fake-same" in diff
+    assert "# was fake-base" in diff and "      model: openai/fake-same" in diff
     sign_off = send(
         client,
         "record-sign-off",
@@ -115,9 +115,11 @@ def test_import_compare_and_decide(client: TestClient, store: Store, settings: S
             "planId": "cheapest-safe",
             "note": "Cheaper, same answers.",
             "format": "litellm",
+            "approver": "Head of support",
         },
     )
     assert_shape("SignOff", sign_off)
+    assert sign_off["approver"] == "Head of support"
     assert sign_off["moves"][0]["to_contender_id"] == "fake-same"
     assert [s["id"] for s in api(client, "list-sign-offs")] == [sign_off["id"]]
     after = api(client, "get-dashboard")

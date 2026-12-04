@@ -8,8 +8,7 @@
  * including those read from the prompt cache, and `cached_tokens` is the cached part of it.
  */
 
-import { hash53 } from "./sampling.js";
-import { scrubValue, type Scrubber } from "./scrub.js";
+import { scrubValue, type Rule, type Scrubber } from "./scrub.js";
 
 /** Tag set on a request whose body was over `maxBodyBytes` and so was sent as metadata only. */
 export const TAG_BODY_TOO_LARGE = "modelsure.body";
@@ -35,6 +34,8 @@ export interface Call {
   outputTokens?: number;
   cachedTokens?: number;
   workload?: string;
+  /** The workload fingerprint of system prompt and tool names (`fingerprint.ts`); set by `capture()`. */
+  fingerprint?: string;
   tags: Record<string, string>;
   tools?: unknown[];
   toolCalls?: ToolCall[];
@@ -48,6 +49,7 @@ export interface WireRequest {
   id: string;
   ts: string;
   workload?: string;
+  fingerprint?: string;
   tags: Record<string, string>;
   model: string;
   provider?: string;
@@ -58,6 +60,8 @@ export interface WireRequest {
   latency: { first_token_ms?: number; total_ms: number };
   streaming?: boolean;
   metadata_only?: boolean;
+  /** Always true: the SDK already chose which bodies to send, so the server does not sample again. */
+  edge_sampled: true;
 }
 
 export function newId(): string {
@@ -96,6 +100,7 @@ function byteLength(text: string): number {
 export interface WireOptions {
   scrub: boolean;
   scrubbers: readonly Scrubber[];
+  scrubRules: readonly Rule[];
   maxBodyBytes: number;
 }
 
@@ -109,8 +114,10 @@ export function toWire(call: Call, options: WireOptions): WireRequest {
     response: {},
     usage: { input_tokens: call.inputTokens ?? 0, output_tokens: call.outputTokens ?? 0 },
     latency: { total_ms: round1(call.totalMs) },
+    edge_sampled: true,
   };
   if (call.workload) out.workload = call.workload;
+  if (call.fingerprint) out.fingerprint = call.fingerprint;
   if (call.provider) out.provider = call.provider;
   if (call.tools?.length) out.tools = call.tools;
   if (call.cachedTokens !== undefined) out.usage.cached_tokens = call.cachedTokens;
@@ -122,8 +129,8 @@ export function toWire(call: Call, options: WireOptions): WireRequest {
     let response: WireRequest["response"] = { content: call.content ?? "" };
     if (call.toolCalls?.length) response.tool_calls = call.toolCalls;
     if (options.scrub) {
-      messages = scrubValue(messages, options.scrubbers);
-      response = scrubValue(response, options.scrubbers) as WireRequest["response"];
+      messages = scrubValue(messages, options.scrubbers, options.scrubRules);
+      response = scrubValue(response, options.scrubbers, options.scrubRules) as WireRequest["response"];
     }
     if (byteLength(JSON.stringify([messages, response])) <= options.maxBodyBytes) {
       out.messages = messages as unknown[];
@@ -136,25 +143,4 @@ export function toWire(call: Call, options: WireOptions): WireRequest {
   out.metadata_only = true;
   if (call.toolCalls?.length) out.response = { tool_calls: call.toolCalls.map((tc) => ({ name: tc.name })) };
   return out;
-}
-
-/**
- * The key the sampler counts against: the workload name, or a fingerprint of prompt and tools.
- * ModelSure groups untagged calls by system prompt and tools; this approximates that so the daily
- * cap applies per workload even when the app names none.
- */
-export function workloadKey(explicit: string | undefined, system: unknown, tools: unknown): string {
-  if (explicit) return explicit;
-  const names = (Array.isArray(tools) ? tools : []).map(toolName).sort();
-  const text = typeof system === "string" ? system : JSON.stringify(jsonable(system) ?? "");
-  return `fp:${hash53(`${text.slice(0, 8192)}\u0000${names.join("\u0000")}`, 0).toString(16)}`;
-}
-
-function toolName(tool: unknown): string {
-  if (tool && typeof tool === "object") {
-    const t = tool as { name?: unknown; function?: { name?: unknown } };
-    const name = t.function?.name ?? t.name;
-    if (typeof name === "string") return name;
-  }
-  return "";
 }

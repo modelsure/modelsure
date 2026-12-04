@@ -9,6 +9,10 @@ same job there either.
 A job whose worker stops sending heartbeats (it crashed, or the machine went away) is put back
 in the queue by :meth:`JobQueue.requeue_stale`. Handlers must therefore be idempotent: running
 one twice must leave the same result as running it once.
+
+A job can have an ``owner``: the command-line process that queued it. Only a worker with that
+owner claims it, so a server sharing the database never runs a command's job with the server's
+own (possibly different) settings.
 """
 
 from __future__ import annotations
@@ -64,21 +68,26 @@ class JobQueue:
         dedup_key: str | None = None,
         max_attempts: int = 3,
         run_after: datetime | None = None,
+        owner: str | None = None,
     ) -> str:
         """Add a job and return its id.
 
         With ``dedup_key``, a job that is already queued or running under the same key is
         returned instead of adding a second one, so pressing "run" twice does not run twice.
-        Payloads carry ids and settings only, never request text.
+        Payloads carry ids and settings only, never request text. An ``owner`` keeps the job
+        for the worker with the same owner (see the module docstring); owned jobs are never
+        merged with another process's job.
         """
         if kind not in KINDS:
             raise ValueError(f"Unknown job kind '{kind}'.")
         now = utcnow()
         job_id = new_id("job")
+        if owner is not None and dedup_key is not None:
+            dedup_key = f"{dedup_key}:{owner}"
         row = {
             "id": job_id, "org_id": org_id, "kind": kind, "payload": payload, "state": "queued",
             "dedup_key": dedup_key, "attempts": 0, "max_attempts": max_attempts,
-            "run_after": run_after or now, "created_at": now,
+            "run_after": run_after or now, "created_at": now, "owner": owner,
         }  # fmt: skip
         with self.store.tx() as conn:
             try:
@@ -95,12 +104,18 @@ class JobQueue:
                 return str(existing)
         return job_id
 
-    def claim(self, worker_id: str, kinds: tuple[str, ...] = KINDS) -> Job | None:
-        """Take the oldest job that is due, or return ``None`` when there is nothing to do."""
+    def claim(
+        self, worker_id: str, kinds: tuple[str, ...] = KINDS, *, owner: str | None = None
+    ) -> Job | None:
+        """Take the oldest job that is due, or return ``None`` when there is nothing to do.
+
+        Without ``owner`` only jobs nobody owns are taken; with it, only that owner's jobs.
+        """
         now = utcnow()
+        mine = jobs.c.owner.is_(None) if owner is None else jobs.c.owner == owner
         candidate = (
             select(jobs.c.id)
-            .where(jobs.c.state == "queued", jobs.c.run_after <= now, jobs.c.kind.in_(kinds))
+            .where(jobs.c.state == "queued", jobs.c.run_after <= now, jobs.c.kind.in_(kinds), mine)
             .order_by(jobs.c.created_at, jobs.c.id)
             .limit(1)
             .with_for_update(skip_locked=True)
@@ -166,10 +181,24 @@ class JobQueue:
         )
 
     def requeue_stale(self, timeout_s: float) -> int:
-        """Put back jobs whose worker went silent for ``timeout_s`` seconds."""
+        """Put back jobs whose worker went silent for ``timeout_s`` seconds.
+
+        A command-line job whose command has gone away is failed rather than handed to a server:
+        it was queued with that command's settings, which the server may not share.
+        """
         cutoff = utcnow() - timedelta(seconds=timeout_s)
         stale = and_(jobs.c.state == "running", jobs.c.heartbeat_at < cutoff)
         with self.store.tx() as conn:
+            orphaned = conn.execute(
+                update(jobs)
+                .where(stale, jobs.c.owner.is_not(None))
+                .values(
+                    state="failed",
+                    error="The command that started this job stopped before it finished. "
+                    "Run the command again.",
+                    finished_at=utcnow(),
+                )
+            ).rowcount
             retry = conn.execute(
                 update(jobs)
                 .where(stale, jobs.c.attempts < jobs.c.max_attempts)
@@ -184,7 +213,7 @@ class JobQueue:
                     finished_at=utcnow(),
                 )
             ).rowcount
-        return int(retry + gave_up)
+        return int(orphaned + retry + gave_up)
 
     def get(self, job_id: str) -> Row | None:
         with self.store.tx() as conn:
@@ -202,11 +231,22 @@ class JobQueue:
             ).first()
         return dict(found._mapping) if found is not None else None
 
-    def pending(self) -> int:
-        """Jobs queued and due now."""
+    def pending(self, owner: str | None = None) -> int:
+        """Jobs queued and due now, for ``owner`` (or nobody's)."""
+        mine = jobs.c.owner.is_(None) if owner is None else jobs.c.owner == owner
         with self.store.tx() as conn:
             return len(
                 conn.execute(
-                    select(jobs.c.id).where(jobs.c.state == "queued", jobs.c.run_after <= utcnow())
+                    select(jobs.c.id).where(
+                        jobs.c.state == "queued", jobs.c.run_after <= utcnow(), mine
+                    )
                 ).all()
             )
+
+    def queued_for(self, owner: str) -> list[Row]:
+        """``owner``'s jobs still waiting to run, due or not (a retry waits a few seconds)."""
+        with self.store.tx() as conn:
+            rows = conn.execute(
+                select(jobs).where(jobs.c.state == "queued", jobs.c.owner == owner)
+            ).all()
+        return [dict(r._mapping) for r in rows]

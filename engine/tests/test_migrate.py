@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 
 from fakes import FAKE_PRICES, FakeOpenAI, make_calls, native_batch
 from modelsure.cli import main
@@ -89,3 +89,86 @@ def test_migrate_json_follows_the_matrix_schema(configured: Path, traffic_file: 
     assert payload["schema"] == "modelsure.matrix/v1"
     assert len(payload["benches"]) == 3
     assert {run["verdict"] for run in payload["runs"]} == {"switch"}
+
+
+def _migrate(*args: str) -> Result:
+    return CliRunner().invoke(main, list(args), catch_exceptions=False)
+
+
+def test_migrate_uses_the_data_folder_and_settings_given_on_the_command_line(
+    configured: Path, traffic_file: Path, tmp_path: Path
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    result = _migrate(
+        "--config", str(configured), "--data-dir", str(elsewhere),
+        "migrate", "--from", "fake-base", "--input", str(traffic_file), "--to", "fake-same",
+        "--yes",
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert any(elsewhere.iterdir())
+    assert not (tmp_path / "data").exists()
+
+
+def test_migrate_calls_a_model_on_the_endpoint_named_after_the_at_sign(
+    configured: Path, traffic_file: Path
+) -> None:
+    result = _migrate(
+        "migrate", "--from", "fake-base", "--input", str(traffic_file),
+        "--to", "fake-same@default,fake-worse@nowhere", "--yes",
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "fake-worse@nowhere: not tested." in result.output
+    assert "No endpoint named 'nowhere'. Configured endpoints: default." in result.output
+    assert "Switch" in result.output
+
+
+def test_migrate_tests_a_model_with_no_price_and_says_the_cost_is_unknown(
+    configured: Path, traffic_file: Path
+) -> None:
+    config = yaml.safe_load(configured.read_text(encoding="utf-8"))
+    del config["prices"]["fake-same"]
+    configured.write_text(yaml.safe_dump(config), encoding="utf-8")
+    result = _migrate(
+        "migrate", "--from", "fake-base", "--input", str(traffic_file), "--to", "fake-same", "--yes"
+    )
+    assert result.exit_code == 0, result.output
+    assert "Estimated cost: unknown" in result.output
+    assert "Cost will show as unknown" in result.output
+    assert "Switch" in result.output
+
+
+def test_migrate_price_flag_prices_a_model_for_the_estimate(
+    configured: Path, traffic_file: Path
+) -> None:
+    config = yaml.safe_load(configured.read_text(encoding="utf-8"))
+    del config["prices"]["fake-same"]
+    configured.write_text(yaml.safe_dump(config), encoding="utf-8")
+    result = _migrate(
+        "migrate", "--from", "fake-base", "--input", str(traffic_file), "--to", "fake-same",
+        "--price", "fake-same=0.5/2", "--yes",
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "Estimated cost: about $" in result.output
+    assert "Cost will show as unknown" not in result.output
+
+
+def test_migrate_rejects_a_badly_written_price(configured: Path, traffic_file: Path) -> None:
+    result = CliRunner().invoke(
+        main,
+        ["migrate", "--from", "fake-base", "--input", str(traffic_file), "--price", "fake-same=2"],
+    )
+    assert result.exit_code == 1
+    assert "write MODEL=INPUT/OUTPUT" in result.output
+
+
+def test_migrate_exits_1_when_no_comparison_finished(configured: Path, traffic_file: Path) -> None:
+    result = CliRunner().invoke(
+        main,
+        [
+            "migrate", "--from", "fake-base", "--input", str(traffic_file),
+            "--to", "fake-missing", "--price", "fake-missing=1/1", "--yes",
+        ],
+    )  # fmt: skip
+    assert result.exit_code == 1, result.output
+    assert "No comparison finished" in result.output
+    assert "fake-missing on " in result.output

@@ -1,5 +1,5 @@
-// Sources · Connect: the exact snippet per way in and deployment mode, as the docs' quickstart and connect
-// pages give them (v2 spec §3.2, §5.3), and the status line for each. Pure.
+// Sources · Connect: the exact snippet per way in and deployment mode, true to the receiver `modelsure serve` runs
+// (v2 spec §3.2, §5.3), and the status line for each. Pure.
 import type { Deployment, Source } from '@fixtures/types';
 import type { ConnectVia } from '../../lib/href';
 import { fmtAgo, fmtDateTime, plural } from '../../lib/format';
@@ -24,13 +24,17 @@ export const KINDS: Record<ConnectVia, Source['kind'][]> = {
 };
 
 /** What fills the key slot until a key exists. */
-export function keyPlaceholder(mode: Deployment['mode']): string {
-  return mode === 'cloud' ? '<connection key>' : '<your MODELSURE_OTLP_TOKEN>';
-}
+export const KEY_PLACEHOLDER = '<connection key>';
 
-/** `https://app.modelsure.dev/otlp/v1/traces` → `https://app.modelsure.dev/otlp` (OTLP exporters add `/v1/traces`). */
-export function otlpBase(ingestUrl: string): string {
-  return ingestUrl.replace(/\/v1\/traces\/?$/, '');
+/** Self-hosted only: when the key may be left out. */
+export const LOOPBACK_NOTE = 'On the machine ModelSure runs on, no key is needed. From anywhere else, create one here or with `modelsure keys create`.';
+
+/**
+ * The base URL senders are given: `http://host:4318/ingest/v1/traces` → `http://host:4318`. Every route hangs off it:
+ * `/ingest/v1/requests` (SDKs), `/ingest/v1/litellm`, and `/v1/traces` (where OpenTelemetry exporters post).
+ */
+export function ingestBase(ingestUrl: string): string {
+  return ingestUrl.replace(/\/+$/, '').replace(/(\/ingest|\/otlp)?\/v1\/traces$/, '');
 }
 
 export interface Snippet {
@@ -42,84 +46,80 @@ export interface Snippet {
 }
 
 /**
- * The one question each live way in asks first (docs/13 §2.1), so an existing OpenTelemetry setup is never overwritten.
- * LiteLLM: already sending OpenTelemetry somewhere? Then the `generic_api` callback (or a bucket import); else the `otel` callback.
- * OpenTelemetry: already running a Collector? Then a second exporter in the Collector; else `modelsure.init()` as a second exporter.
+ * The one question OpenTelemetry asks first (docs/13 §2.1), so an existing setup is never overwritten: already
+ * running a Collector? Then a second exporter in the Collector; else the app's own exporter points at ModelSure.
  */
 export type SubChoice = 'yes' | 'no';
 export const SUB_QUESTION: Partial<Record<LiveVia, string>> = {
-  litellm: 'Already use OpenTelemetry?',
-  otel: 'Already have an OTel Collector?',
+  otel: 'Already have an OpenTelemetry Collector?',
 };
 
-/** `https://app.modelsure.dev/otlp/v1/traces` → `https://app.modelsure.dev/ingest/v1/litellm`. */
-export function litellmWebhook(ingestUrl: string): string {
-  try {
-    return `${new URL(ingestUrl).origin}/ingest/v1/litellm`;
-  } catch {
-    return '/ingest/v1/litellm';
-  }
-}
-
-const KEEP_OTEL = 'Your `OTEL_EXPORTER_OTLP_ENDPOINT` and the exporter you have stay as they are.';
-
-function initSnippet(d: Pick<Deployment, 'ingest_url'>, k: string): Snippet {
+/** The ModelSure SDK: two environment variables, then one call at startup. */
+export function sdkSnippet(base: string, key: string, lang: 'python' | 'typescript' | 'both' = 'both'): Snippet {
+  const install = { python: '`pip install modelsure`', typescript: '`npm install modelsure`', both: '`pip install modelsure` or `npm install modelsure`' }[lang];
+  const call = {
+    python: '`import modelsure; modelsure.init()`',
+    typescript: '`import { init } from "modelsure"; init();`',
+    both: '`import modelsure; modelsure.init()` in Python, `import { init } from "modelsure"; init();` in TypeScript',
+  }[lang];
+  const clients = lang === 'typescript' ? 'OpenAI, Anthropic and `@google/genai`' : lang === 'python' ? 'OpenAI, Anthropic and `google-genai`' : 'OpenAI, Anthropic and Google Gen AI';
   return {
-    before: ['`pip install modelsure` or `npm install modelsure`.', 'Call `modelsure.init()` once at startup, before the first model client is created.'],
+    before: [`${install}, then set these in the app's environment.`],
     title: 'app environment',
-    code: `MODELSURE_ENDPOINT="${d.ingest_url}"\nMODELSURE_INGEST_KEY="${k}"\nOTEL_SERVICE_NAME="your-service"\n`,
-    after: [`\`modelsure.init()\` adds a second exporter that sends a copy to ModelSure. ${KEEP_OTEL} Deploy and let some traffic through.`],
+    code: `MODELSURE_ENDPOINT="${base}"\nMODELSURE_API_KEY="${key}"\n`,
+    after: [`At startup, before the first model client is created: ${call}. It sends a copy of every call made with the ${clients} clients. Deploy and let some traffic through.`],
   };
 }
 
 /**
- * The one snippet to copy for a live way in. `key` is the ingest key when one was just created. `sub` answers
- * SUB_QUESTION for LiteLLM and OpenTelemetry; it defaults to 'no'.
+ * The one snippet to copy for a live way in. `key` is the connection key when one was just created. `sub` answers
+ * SUB_QUESTION for OpenTelemetry; it defaults to 'no'.
  */
 export function liveSnippet(via: LiveVia, d: Pick<Deployment, 'mode' | 'ingest_url'>, key: string | null, sub: SubChoice = 'no'): Snippet {
-  const k = key ?? keyPlaceholder(d.mode);
-  const cloud = d.mode === 'cloud';
+  const k = key ?? KEY_PLACEHOLDER;
+  const base = ingestBase(d.ingest_url);
+  const self = d.mode !== 'cloud' ? [LOOPBACK_NOTE] : [];
   switch (via) {
     case 'litellm':
-      return sub === 'yes'
-        ? {
-            before: ['In the proxy\'s `config.yaml`, add `"generic_api"` to `litellm_settings.callbacks`. Keep `"otel"` and every callback you have.'],
-            title: 'LiteLLM environment',
-            code: `GENERIC_LOGGER_ENDPOINT="${litellmWebhook(d.ingest_url)}"\nGENERIC_LOGGER_HEADERS="Authorization=Bearer ${k}"\n`,
-            after: ['Restart the proxy. Your OpenTelemetry destination keeps getting everything it gets today. Already write logs to S3 or GCS? Import from the bucket instead.'],
-          }
-        : {
-            before: ['In the proxy\'s `config.yaml`, add `"otel"` to `litellm_settings.callbacks`. Keep any callbacks you already have.'],
-            title: 'LiteLLM environment',
-            code: `OTEL_EXPORTER="otlp_http"\nOTEL_ENDPOINT="${d.ingest_url}"\nOTEL_HEADERS="Authorization=Bearer ${k}"\n`,
-            after: [cloud ? 'Restart the proxy and let some traffic through.' : 'Restart the proxy. Leave out `OTEL_HEADERS` when both run on one machine and ModelSure binds to localhost.'],
-          };
+      return {
+        before: ['In the proxy\'s `config.yaml`, add `"generic_api"` to `litellm_settings.callbacks`. Keep every callback you already have.'],
+        title: 'proxy environment',
+        code: `GENERIC_LOGGER_ENDPOINT="${base}/ingest/v1/litellm"\nGENERIC_LOGGER_HEADERS="Authorization=Bearer ${k}"\n`,
+        after: [`Restart the proxy and let some traffic through. Workloads are named from each request's \`metadata.tags\`: a \`workload:<name>\` tag, else the first tag.`, ...self],
+      };
     case 'otel':
       return sub === 'yes'
         ? {
-            before: ['Add a second exporter to your Collector config and list it in the traces pipeline, next to the exporter you have.'],
+            before: [`Set \`MODELSURE_API_KEY="${k}"\` in the Collector's environment, then add a second exporter and list it in the traces pipeline, next to the one you have.`],
             title: 'Collector config',
-            code: collectorYaml(d.ingest_url, k),
-            after: ['Restart the Collector. Your current exporter keeps getting everything it gets today. Turn on message content capture in your app if it is off.'],
+            code: collectorYaml(base),
+            after: ['Restart the Collector. Your current exporter keeps getting everything it gets today. Turn on message content capture in your app if it is off.', ...self],
           }
-        : initSnippet(d, k);
-    case 'sdk':
-      return initSnippet(d, k);
+        : {
+            before: ['Point the app\'s OpenTelemetry trace exporter at ModelSure. Its default protocol, protobuf over HTTP, is accepted.'],
+            title: 'app environment',
+            code: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="${base}/v1/traces"\nOTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer ${k}"\n`,
+            after: ['Restart the app and let some traffic through. Already sending traces somewhere else? Answer Yes above and run a Collector, so both destinations get a copy.', ...self],
+          };
+    case 'sdk': {
+      const s = sdkSnippet(base, k);
+      return { ...s, after: [...s.after, ...self] };
+    }
   }
 }
 
-/** The non-destructive Collector fan-out (docs/13 §2.1). */
-export function collectorYaml(ingestUrl: string, key: string): string {
+/** The non-destructive Collector fan-out (docs/13 §2.1). Protobuf, the Collector's default, is accepted. */
+export function collectorYaml(base: string): string {
   return [
     'exporters:',
     '  otlphttp/modelsure:',
-    `    endpoint: "${otlpBase(ingestUrl)}"`,
+    `    endpoint: ${base}   # the Collector adds /v1/traces`,
     '    headers:',
-    `      Authorization: "Bearer ${key}"`,
+    '      Authorization: "Bearer ${env:MODELSURE_API_KEY}"',
     'service:',
     '  pipelines:',
     '    traces:',
-    '      exporters: [your_existing_exporter, otlphttp/modelsure]',
+    '      exporters: [otlphttp/your-current-backend, otlphttp/modelsure]',
     '',
   ].join('\n');
 }
@@ -131,16 +131,12 @@ export function pingSnippet(ingestUrl: string, key: string): { title: string; co
     + '"startTimeUnixNano":"1","endTimeUnixNano":"2"}]}]}]}';
   return {
     title: 'terminal',
-    code: `curl -sS -X POST "${ingestUrl}" \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '${span}'\n`,
+    code: `curl -sS -X POST "${ingestBase(ingestUrl)}/ingest/v1/traces" \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '${span}'\n`,
   };
 }
 
-/** Try with a file: the command for each mode. */
-export function fileSnippet(d: Pick<Deployment, 'mode' | 'app_url'>): { title: string; code: string } {
-  return d.mode === 'cloud'
-    ? { title: 'terminal', code: `modelsure login --url ${d.app_url}\nmodelsure import traces.jsonl\n` }
-    : { title: 'terminal', code: 'modelsure import traces.jsonl\n' };
-}
+/** History from a terminal where ModelSure runs. Folders, globs and buckets are under "Other ways in". */
+export const FILE_SNIPPET = { title: 'terminal', code: 'modelsure import traces.jsonl\n' };
 
 export interface ConnectStatus {
   state: 'waiting' | 'connected' | 'imported';
@@ -175,14 +171,6 @@ export function connectStatus(via: ConnectVia, sources: Source[], workloadsBySou
 export function defaultVia(sources: Source[]): LiveVia {
   for (const v of LIVE_VIAS) if (sources.some((s) => KINDS[v.id].includes(s.kind))) return v.id;
   return 'litellm';
-}
-
-/**
- * A new ingest key, shown once. Random, 32 hex characters after the prefix. The API that stores it is not in
- * the v2 data contract yet; the screen generates it so the snippet can be copied with the real value.
- */
-export function newIngestKey(rand: (n: number) => Uint8Array = (n) => crypto.getRandomValues(new Uint8Array(n))): string {
-  return `msi_${[...rand(16)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
 /** `msi_3f…a1f9`: how a key is shown after it was created. */

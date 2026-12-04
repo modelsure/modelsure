@@ -168,3 +168,33 @@ def test_every_write(client: TestClient, store: Store, settings: Settings) -> No
 
     actions = {a["action"] for a in api(client, "get-activity")}
     assert {"source.imported", "bench.built", "run.finished"} <= actions
+
+
+def test_cloud_terms_are_saved_with_the_budget_and_kept_by_later_saves(
+    client: TestClient,
+) -> None:
+    send(
+        client,
+        "save-budget",
+        {
+            "monthly_usd": 500,
+            "allocation": "share_of_spend",
+            "cloud_commits": ["gcp_cud"],
+            "provider_discounts_pct": {"vertex": 10},
+        },
+    )
+    send(client, "save-budget", {"monthly_usd": 600, "allocation": "share_of_spend"})
+    client.post(
+        "/api/v1/import-traffic",
+        params={"name": "traffic.jsonl"},
+        content=jsonl(),
+        headers={"content-type": "application/x-ndjson"},
+    )
+    projection = api(client, "get-snapshot")["cost_projection"]
+    assert projection["cloud_commits"] == ["gcp_cud"]
+    bad = client.post(
+        "/api/v1/save-budget",
+        json={"monthly_usd": 600, "cloud_commits": ["moon_credits"]},
+    )
+    assert bad.status_code == 400
+    assert "Cloud terms not saved" in bad.json()["error"]

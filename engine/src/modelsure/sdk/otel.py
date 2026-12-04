@@ -23,9 +23,11 @@ from typing import Any
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
 
+from modelsure.ingest.formats.otlp import join_names, openinference_as_genai, span_names
+
 from . import runtime
 from .instrument import patched_providers
-from .record import Call
+from .record import Call, system_text
 
 log = logging.getLogger("modelsure")
 
@@ -36,34 +38,75 @@ _PROVIDER_ALIASES = {
     "az.ai.openai": "openai",
     "azure.ai.openai": "openai",
     "anthropic": "anthropic",
+    "gcp.gen_ai": "google",
+    "gcp.gemini": "google",
+    "gcp.vertex_ai": "google",
+    "gemini": "google",
+    "google": "google",
+    "aws.bedrock": "bedrock",
+    "bedrock": "bedrock",
 }
 
 
 class ModelSureSpanProcessor(SpanProcessor):
     """Add with `provider.add_span_processor(ModelSureSpanProcessor())`, or let `init()` do it.
 
-    A span's workload is `modelsure.workload` on the span, or `gen_ai.agent.name` on an ancestor
-    (agent frameworks set it on the span that wraps the model calls).
+    A span's workload is `modelsure.workload` on the span; else the LangChain run and LangGraph
+    node around it (`traceloop.workflow.name`, `langgraph_node`), as `<run>/<node>`; else
+    `gen_ai.agent.name` on an ancestor (agent frameworks set it on the span that wraps the calls).
+
+    A model call the patched clients already recorded is not recorded again from the framework
+    span around it: the client marks the span it ran in, and the mark travels up to the parent.
     """
 
     def __init__(self) -> None:
-        self._workloads: dict[int, str] = {}
+        self._names: dict[int, dict[str, str]] = {}
+        self._claimed: set[int] = set()
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
         try:
-            attrs = span.attributes or {}
-            own = attrs.get("modelsure.workload") or attrs.get("gen_ai.agent.name")
-            parent = self._workloads.get(span.parent.span_id) if span.parent else None
-            name = own if isinstance(own, str) and own else parent
-            if name and span.context and len(self._workloads) < _MAX_OPEN_SPANS:
-                self._workloads[span.context.span_id] = name
+            attrs = dict(span.attributes or {})
+            names = dict(self._names.get(span.parent.span_id, {})) if span.parent else {}
+            names.update(span_names(attrs))
+            agent = attrs.get("gen_ai.agent.name")
+            if isinstance(agent, str) and agent:
+                names.setdefault("agent", agent)
+            own = attrs.get("modelsure.workload")
+            if isinstance(own, str) and own:
+                names["workload"] = own
+            if names and span.context and len(self._names) < _MAX_OPEN_SPANS:
+                self._names[span.context.span_id] = names
         except Exception:
             log.debug("modelsure: could not read a span", exc_info=True)
 
+    def workload_for(self, span_id: int) -> str | None:
+        """The workload name the spans around `span_id` give, if any."""
+        names = self._names.get(span_id) or {}
+        return (
+            names.get("workload")
+            or join_names(names.get("workflow"), names.get("node"))
+            or names.get("agent")
+        )
+
+    def claim(self, span_id: int) -> None:
+        """Note that a patched client recorded a call inside this span."""
+        if len(self._claimed) < _MAX_OPEN_SPANS:
+            self._claimed.add(span_id)
+
     def on_end(self, span: ReadableSpan) -> None:
-        inherited = self._workloads.pop(span.context.span_id, None) if span.context else None
+        span_id = span.context.span_id if span.context else None
+        inherited = None
+        claimed = False
+        if span_id is not None:
+            inherited = self.workload_for(span_id)
+            self._names.pop(span_id, None)
+            claimed = span_id in self._claimed
+        if claimed and span_id is not None:
+            self._claimed.discard(span_id)
+            if span.parent is not None:
+                self.claim(span.parent.span_id)
         rt = runtime.current()
-        if rt is None:
+        if rt is None or claimed:
             return
         try:
             _capture_span(rt, span, inherited)
@@ -71,15 +114,36 @@ class ModelSureSpanProcessor(SpanProcessor):
             log.debug("modelsure: could not read a span", exc_info=True)
 
     def shutdown(self) -> None:
-        self._workloads.clear()
+        self._names.clear()
+        self._claimed.clear()
 
     def force_flush(self, timeout_millis: int = 30_000) -> bool:
         rt = runtime.current()
         return rt.flush(timeout_millis / 1000) if rt is not None else True
 
 
+def claim_current_span() -> str | None:
+    """Called by the client patches for each call they record: mark the current span as holding
+    a recorded call, and return the workload the spans around it name."""
+    from opentelemetry import trace
+
+    context = trace.get_current_span().get_span_context()
+    processor = _processor()
+    if processor is None or not context.is_valid:
+        return None
+    processor.claim(context.span_id)
+    return processor.workload_for(context.span_id)
+
+
+def _processor() -> ModelSureSpanProcessor | None:
+    from opentelemetry import trace
+
+    found = getattr(trace.get_tracer_provider(), "_modelsure_processor", None)
+    return found if isinstance(found, ModelSureSpanProcessor) else None
+
+
 def _capture_span(rt: runtime.Runtime, span: ReadableSpan, inherited: str | None) -> None:
-    attrs: Mapping[str, Any] = span.attributes or {}
+    attrs: Mapping[str, Any] = openinference_as_genai(dict(span.attributes or {}))
     model = attrs.get("gen_ai.response.model") or attrs.get("gen_ai.request.model")
     if not isinstance(model, str) or not model:
         return
@@ -114,7 +178,7 @@ def _capture_span(rt: runtime.Runtime, span: ReadableSpan, inherited: str | None
         call,
         messages=lambda: _input_messages(span, attrs),
         content=lambda: _output_text(span, attrs),
-        system=attrs.get("gen_ai.system_instructions") or _indexed_system(attrs),
+        system=_system(attrs),
         sample_key=format(span.context.trace_id, "032x") if span.context else None,
         explicit_workload=workload if isinstance(workload, str) and workload else inherited,
     )
@@ -123,7 +187,9 @@ def _capture_span(rt: runtime.Runtime, span: ReadableSpan, inherited: str | None
 def _already_captured(provider: str | None, scope: str) -> bool:
     family = _PROVIDER_ALIASES.get((provider or "").lower())
     if family is None:
-        family = next((p for p in ("openai", "anthropic") if p in scope.lower()), None)
+        family = next(
+            (p for p in ("openai", "anthropic", "google", "bedrock") if p in scope.lower()), None
+        )
     return family is not None and family in patched_providers
 
 
@@ -174,6 +240,15 @@ def _indexed(attrs: Mapping[str, Any], prefix: str) -> list[dict[str, Any]]:
         if index.isdigit() and field:
             items.setdefault(int(index), {})[field] = value
     return [items[i] for i in sorted(items)]
+
+
+def _system(attrs: Mapping[str, Any]) -> str:
+    """The system prompt as text, for the workload fingerprint."""
+    declared = attrs.get("gen_ai.system_instructions")
+    if declared:
+        parsed = _json(declared)
+        return system_text(parsed if parsed is not None else declared)
+    return system_text(_indexed_system(attrs))
 
 
 def _indexed_system(attrs: Mapping[str, Any]) -> Any:

@@ -1,0 +1,58 @@
+{
+ "data": [
+  {
+   "id": "trace-104",
+   "timestamp": "2026-11-29T11:00:00.000Z",
+   "name": "credit-memo",
+   "tags": [
+    "lending",
+    "beta-flow"
+   ],
+   "userId": "user-42",
+   "sessionId": "session-7",
+   "metadata": {},
+   "htmlPath": "/project/p1/traces/trace-104",
+   "observations": [
+    {
+     "id": "obs-104-span",
+     "traceId": "trace-104",
+     "type": "SPAN",
+     "name": "load-application",
+     "startTime": "2026-11-29T11:00:00.000Z"
+    },
+    {
+     "id": "obs-104-gen",
+     "traceId": "trace-104",
+     "type": "GENERATION",
+     "name": "draft-memo",
+     "startTime": "2026-11-29T11:00:00.100Z",
+     "endTime": "2026-11-29T11:00:03.100Z",
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "Draft a short credit memo from the application facts."
+      },
+      {
+       "role": "user",
+       "content": "Income 1.2M, existing EMI 20k, requested 500k."
+      }
+     ],
+     "output": "Applicant income covers the requested amount comfortably; recommend approval.",
+     "usageDetails": {
+      "input": 210,
+      "output": 40,
+      "output_reasoning_tokens": 64,
+      "total": 314
+     }
+    }
+   ]
+  }
+ ],
+ "meta": {
+  "page": 1,
+  "limit": 50,
+  "totalItems": 1,
+  "totalPages": 1
+ }
+}

@@ -4,10 +4,12 @@ import type {
   CaptureSettings, Contender, Deployment, DeploymentMode, EvalBudget, Member, Role, RunEstimate, Scenario,
 } from '@fixtures/types';
 import { allocate, budgetLeft } from '../lib/budget';
+import { REGIONS } from '../cloud/config';
 
 export const SELF_HOSTED_VERSION = '0.4.0';
 export const CLOUD_APP_URL = 'https://app.modelsure.dev';
-export const CLOUD_INGEST_URL = 'https://app.modelsure.dev/otlp/v1/traces';
+/** Where the US cell receives traffic, as the API reports it: `<base>/ingest/v1/traces`. */
+export const CLOUD_INGEST_URL = `${REGIONS.us.ingest}/ingest/v1/traces`;
 /** `budget.max_run_usd` default: a run over this asks first when no monthly budget is set. */
 export const MAX_RUN_USD = 25;
 
@@ -22,7 +24,7 @@ function selfHostedHost(s: Scenario): string {
 export function deriveDeployment(s: Scenario, mode?: DeploymentMode): Deployment {
   const base: Deployment = s.deployment ?? {
     mode: 'self_hosted', version: SELF_HOSTED_VERSION,
-    app_url: `http://${selfHostedHost(s)}:4000`, ingest_url: `http://${selfHostedHost(s)}:4318/v1/traces`,
+    app_url: `http://${selfHostedHost(s)}:4000`, ingest_url: `http://${selfHostedHost(s)}:4318/ingest/v1/traces`,
     region: null, license: 'community', provider_keys: deriveKeys(s.contenders, 'self_hosted', s.as_of),
   };
   if (!mode || mode === base.mode) return base;
@@ -33,7 +35,7 @@ export function deriveDeployment(s: Scenario, mode?: DeploymentMode): Deployment
     };
   }
   return {
-    mode, version: SELF_HOSTED_VERSION, app_url: `http://${selfHostedHost(s)}:4000`, ingest_url: `http://${selfHostedHost(s)}:4318/v1/traces`,
+    mode, version: SELF_HOSTED_VERSION, app_url: `http://${selfHostedHost(s)}:4000`, ingest_url: `http://${selfHostedHost(s)}:4318/ingest/v1/traces`,
     region: null, license: 'community', provider_keys: deriveKeys(s.contenders, 'self_hosted', s.as_of),
   };
 }

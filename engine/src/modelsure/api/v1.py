@@ -149,7 +149,11 @@ def create_v1_router(settings: Settings, store: Store, auth: Auth) -> APIRouter:
     def record_sign_off(ws: WS, i: JSON) -> Any:
         return call(
             lambda: Results(ws).record_sign_off(
-                i["snapshotId"], i["planId"], str(i.get("note", "")), i.get("format", "litellm")
+                i["snapshotId"],
+                i["planId"],
+                str(i.get("note", "")),
+                i.get("format", "litellm"),
+                approver=i.get("approver"),
             )
         )
 

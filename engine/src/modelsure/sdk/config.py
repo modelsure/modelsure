@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from .scrub import Scrubber, as_scrubbers
+from .scrub import RULES_DEFAULT, Rule, Scrubber, as_scrubbers, rules_for
 
 DEFAULT_ENDPOINT = "http://localhost:4318"
 DEFAULT_SAMPLE = 0.05
@@ -39,6 +39,7 @@ class Settings:
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     scrub: bool = True
     scrubbers: tuple[Scrubber, ...] = ()
+    scrub_rules: tuple[Rule, ...] = RULES_DEFAULT
 
     @property
     def ingest_url(self) -> str:
@@ -69,6 +70,7 @@ def resolve(
     max_bodies_per_workload_per_day: int,
     max_body_bytes: int,
     scrub: bool | Scrubber | Iterable[Scrubber],
+    scrub_categories: Iterable[str] | None = None,
 ) -> Settings:
     """Build `Settings`, raising `ValueError` with a plain message for values that cannot work."""
     if not 0.0 <= sample <= 1.0:
@@ -87,6 +89,10 @@ def resolve(
             "Copy it from Traffic → Connect, for example https://ingest.us.modelsure.dev."
         )
     on, extra = as_scrubbers(scrub)
+    try:
+        rules = rules_for(None if scrub_categories is None else list(scrub_categories))
+    except ValueError as error:
+        raise ValueError(f"modelsure.init(scrub_categories=...): {error}") from None
     return Settings(
         endpoint=base_endpoint(raw_endpoint),
         api_key=key,
@@ -97,4 +103,5 @@ def resolve(
         max_body_bytes=max_body_bytes,
         scrub=on,
         scrubbers=extra,
+        scrub_rules=rules,
     )

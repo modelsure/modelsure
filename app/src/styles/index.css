@@ -2,6 +2,18 @@
 @import './components.css';
 @import './matrix.css';
 
+/* Scripts Inter and JetBrains Mono do not draw (Arabic, Devanagari and other Indic scripts) fall back to fonts the
+   system already has, in prose and in answer blocks alike. No font files are added for them. */
+:root {
+  --font-scripts: "Noto Sans Arabic", "Geeza Pro", "Noto Sans Devanagari", "Kohinoor Devanagari", "Nirmala UI", "Segoe UI";
+  --font-sans: "Inter Variable", "Inter", var(--font-scripts), ui-sans-serif, system-ui, -apple-system, Roboto, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, var(--font-scripts), system-ui, monospace;
+}
+
+/* Prompts, answers and diffs carry dir="auto": each line takes the direction of its own first letter, so Arabic
+   with digits reads right to left and English next to it stays left to right. */
+[dir="auto"] { unicode-bidi: plaintext; text-align: start; }
+
 /* ---------------------------------------------------------------- base */
 *, *::before, *::after { box-sizing: border-box; }
 

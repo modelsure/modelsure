@@ -67,10 +67,10 @@ def test_clear_errors_for_bad_bodies(client: TestClient, auth: dict[str, str]) -
     assert wrong_shape.status_code == 400 and "resourceSpans" in wrong_shape.json()["error"]
     protobuf = client.post(
         "/ingest/v1/traces",
-        content=b"\x00",
+        content=b"\xff\xff",
         headers={**auth, "Content-Type": "application/x-protobuf"},
     )
-    assert protobuf.status_code == 415 and "http/json" in protobuf.json()["error"]
+    assert protobuf.status_code == 400 and "protobuf" in protobuf.json()["error"]
 
 
 def test_partial_success_is_reported_the_otlp_way(client: TestClient, auth: dict[str, str]) -> None:
@@ -97,4 +97,4 @@ def test_secrets_are_masked_before_storage(
     client.post("/ingest/v1/requests", json=batch, headers=auth)
     workload = store.list_workloads(DEFAULT_ORG)[0]
     stored = store.request_body(store.bodied_requests(DEFAULT_ORG, workload["id"])[0])
-    assert stored["messages"][1]["content"] == "my key is <API_KEY_1> ok"
+    assert stored["messages"][1]["content"] == "my key is <KEY_1> ok"

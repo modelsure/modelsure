@@ -22,16 +22,26 @@ Set the two variables from Traffic → Connect in the app:
 
 ```bash
 MODELSURE_ENDPOINT="https://ingest.us.modelsure.dev"   # self-hosted: http://<host>:4318
-MODELSURE_API_KEY="<connection key>"                    # not needed for a server on localhost
+MODELSURE_API_KEY="<connection key>"                    # from 'modelsure keys create'; not needed on the machine ModelSure runs on
 ```
 
-The Anthropic client works the same way: `wrap(new Anthropic())`. Streams are recorded when they finish, with the time to the first piece of the answer; tool calls are kept. `MODELSURE_INGEST_KEY` and the OTLP URL shown in older docs are accepted too.
+Without `MODELSURE_ENDPOINT` the SDK sends to `http://localhost:4318`, where `modelsure serve` listens.
 
-In a plain Node app, `init()` also patches the installed `openai` and `@anthropic-ai/sdk` client classes, so clients you did not wrap are captured as well. In bundled apps (Next.js, Vite, edge functions) the bundle has its own copy of each client, so use `wrap()`.
+The SDK captures these clients:
+
+| Client | Calls |
+|---|---|
+| `openai` | `chat.completions.create`, `responses.create`, streamed or not |
+| `@anthropic-ai/sdk` | `messages.create` and the `messages.stream()` helper |
+| `@google/genai` | `models.generateContent` and `models.generateContentStream` |
+
+Each works the same way: `wrap(new Anthropic())`, `wrap(new GoogleGenAI({}))`. Streams are recorded when they finish, or when your code stops reading them, with the time to the first piece of the answer; tool calls are kept. `MODELSURE_INGEST_KEY` and the OTLP URL shown in older docs are accepted too.
+
+In a plain Node app, `init()` also patches the installed client classes, so clients you did not wrap are captured as well. Google Gen AI clients are covered from the moment the patch is in place, which is a moment after `init()`; wrap a client created at the same time. In bundled apps (Next.js, Vite, edge functions) the bundle has its own copy of each client, so use `wrap()`.
 
 ## What is sent
 
-Every call is sent as metadata: model, tokens, time, workload, tool names. A share also keeps its prompt and answer, so ModelSure can test other models on it. Two limits decide that share, and the smaller wins:
+Every call is sent as metadata: model, tokens, time, workload, tool names, and a fingerprint of its system prompt and tool names (16 hex digits, never the text) so ModelSure can group calls you did not name into workloads. A share also keeps its prompt and answer, so ModelSure can test other models on it. Two limits decide that share, and the smaller wins:
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -39,9 +49,24 @@ Every call is sent as metadata: model, tokens, time, workload, tool names. A sha
 | `maxBodiesPerWorkloadPerDay` | `200` | At most this many per workload per day, spread across the day |
 | `maxBodyBytes` | `262144` | Larger prompts and answers are sent as metadata only |
 
-The choice is made in your app, before anything is sent. Kept bodies are scrubbed first: API keys, bearer tokens, private keys, emails and card numbers are masked (`[redacted:email]`). Add your own rules with `scrub: (text) => text.replace(/ORD-\d+/g, "[order]")`, or turn scrubbing off with `scrub: false`.
+The choice is made in your app, before anything is sent, so ModelSure does not sample these calls again (the daily cap still applies). Kept bodies are scrubbed first, with the same rules the server and the Python SDK use (the table is in `src/scrub.ts`). Secrets (API keys, tokens, private keys, passwords, one-time codes) are always masked. These categories are masked by default and can be chosen with `scrubCategories`:
 
-Calls are batched, gzipped and posted to `POST {endpoint}/ingest/v1/requests` with `Authorization: Bearer <key>`. If ModelSure is unreachable, calls are retried with backoff and then dropped; the queue holds at most 10,000 calls and drops the oldest first. Your app carries on either way.
+| Category | Masks |
+|---|---|
+| `payment` | card numbers (Luhn-checked), security codes, expiry dates, bank account numbers, IBANs, IFSC codes, UPI ids |
+| `government_ids` | Aadhaar (Verhoeff-checked), PAN, US social security numbers |
+| `contact` | email addresses, phone numbers |
+| `network` | IPv4 addresses; off by default |
+
+`scrubCategories: ["contact"]` masks secrets and contact details only. Add your own rules with `scrub: (text) => text.replace(/ORD-\d+/g, "[order]")`, or turn scrubbing off with `scrub: false`.
+
+Calls are batched, gzipped and posted to `POST {endpoint}/ingest/v1/requests` with `Authorization: Bearer <key>`. If ModelSure is unreachable, calls are retried with backoff and then dropped; the queue holds at most 10,000 calls and drops the oldest first. Your app carries on either way. The first time calls are dropped, the SDK prints one warning that says why and what to do, for example:
+
+```text
+modelsure: nothing is listening at http://localhost:4318. Start ModelSure with 'modelsure serve', or set MODELSURE_ENDPOINT to where it runs. Calls are dropped until it is reachable.
+```
+
+`status()` returns `{ sent, dropped, queued, lastError }` at any time, with that sentence as `lastError`.
 
 ## Already using OpenTelemetry
 
@@ -91,9 +116,10 @@ ctx.waitUntil(flush()); // or: await flush();
 
 | | |
 |---|---|
-| `init(options?)` | Start. Options: `apiKey`, `endpoint`, `workload`, `tags`, `sample`, `maxBodiesPerWorkloadPerDay`, `maxBodyBytes`, `scrub`, `enabled`, `instrumentClients`, `transport` |
-| `wrap(client, { workload }?)` | Capture calls through one OpenAI or Anthropic client; returns the same client |
+| `init(options?)` | Start. Options: `apiKey`, `endpoint`, `workload`, `tags`, `sample`, `maxBodiesPerWorkloadPerDay`, `maxBodyBytes`, `scrub`, `scrubCategories`, `enabled`, `instrumentClients`, `transport` |
+| `wrap(client, { workload }?)` | Capture calls through one OpenAI, Anthropic or Google Gen AI client; returns the same client |
 | `flush(timeoutMs?)` | Send what is queued; resolves `true` if all of it went out |
+| `status()` | `{ sent, dropped, queued, lastError }`: what has happened so far, and why calls were last dropped |
 | `shutdown(timeoutMs?)` | Send what is queued, then stop |
 | `ModelSureSpanProcessor` | An OpenTelemetry span processor for an existing provider |
 | `scrubText(text)` | The masking `init()` applies, for checking your own text |
@@ -104,9 +130,9 @@ Runs on Node 18 and newer, Bun, Deno and edge runtimes (it uses `fetch` and web 
 
 | Path | Contents |
 |---|---|
-| `src/` | The SDK: `index.ts` (entry), `instrument.ts` (client wrappers), `otel.ts` (span processor), `sampling.ts`, `scrub.ts`, `transport.ts` |
-| `test/` | Tests against a local ingest server and a fake OpenAI and Anthropic API |
-| `../test-vectors/` | Scrubbing cases shared with the Python SDK (`modelsure.sdk`) |
+| `src/` | The SDK: `index.ts` (entry), `instrument.ts` and `adapters.ts` (client wrappers), `otel.ts` (span processor), `fingerprint.ts`, `sampling.ts`, `scrub.ts`, `transport.ts` |
+| `test/` | Tests against a local ingest server, a fake OpenAI and Anthropic API, and a fake Google Gen AI client |
+| `../test-vectors/` | Masking and fingerprint cases shared with the Python SDK (`modelsure.sdk`) and the server |
 
 ## Develop
 
