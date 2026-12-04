@@ -1,0 +1,285 @@
+# ModelSure Helm chart values.
+#
+# The defaults install ModelSure as one pod with SQLite on a persistent volume: enough to try it
+# on any cluster with `helm install modelsure ./deploy/helm/modelsure`. For production, set
+# `mode: split` with Postgres and an object store; see the values-*.yaml files beside this one.
+
+# -- How ModelSure runs.
+#   all    one pod runs the app, API, ingest and a worker. Works with SQLite. Small teams.
+#   split  separate Deployments for api, ingest and worker, each scaled on its own.
+#          Needs Postgres (database.type: postgres) and a shared blob store.
+mode: all
+
+image:
+  # -- Registry host. Point this at your own registry for private or air-gapped installs.
+  registry: ghcr.io
+  repository: modelsure/modelsure
+  # -- Defaults to the chart's appVersion.
+  tag: ""
+  # -- Pin by digest (sha256:...) for reproducible installs; overrides the tag when set.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# -- Secrets for pulling from a private registry, e.g. [{name: regcred}].
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# -- Where this installation runs: self_hosted (the default) or cloud.
+deployment: self_hosted
+# -- A label for this installation's region, shown in the app and returned by /ingest/v1/ping.
+region: ""
+
+# -- The model feed (new releases, price changes, retirements).
+#   on   fetch the signed feed from modelsure.dev once a day
+#   off  use the copy bundled in the image and never call out; use this when air-gapped
+feed: "on"
+
+# -- Opens the app to browsers. Sign in once at https://<host>/?token=<token>.
+adminToken:
+  # -- Leave empty to have the chart generate one and keep it across upgrades.
+  value: ""
+  # -- Or read it from a Secret you manage (or one External Secrets writes).
+  existingSecret: ""
+  existingSecretKey: admin-token
+
+database:
+  # -- sqlite: a file on the data volume; only with `mode: all`.
+  #    postgres: your own Postgres 14 or newer (Cloud SQL, RDS, Azure Database, in-cluster).
+  type: sqlite
+  # -- postgresql://user:password@host:5432/modelsure?sslmode=require
+  # Stored in the chart's Secret. Prefer existingSecret in production.
+  url: ""
+  # -- A Secret with the URL under existingSecretKey.
+  existingSecret: ""
+  existingSecretKey: database-url
+
+blobStore:
+  # -- Where request text and benchmarks are kept.
+  #   ""                 a folder on the data volume (mode: all), or on blobStore.persistence
+  #   s3://bucket/prefix Amazon S3 or any S3-compatible store (Ceph, MinIO, SeaweedFS, ...)
+  #   gs://bucket/prefix Google Cloud Storage
+  # Cloud credentials come from the pod's identity (serviceAccount.annotations) by default.
+  url: ""
+  s3:
+    # -- For S3-compatible stores: the endpoint URL, e.g. https://s3.internal.example.com
+    endpoint: ""
+    # -- Region to sign requests for. Most S3-compatible stores accept us-east-1.
+    region: ""
+    # -- Static keys, when there is no pod identity. Prefer existingSecret.
+    accessKeyId: ""
+    secretAccessKey: ""
+    # -- A Secret with the keys under the two key names below.
+    existingSecret: ""
+    accessKeyIdKey: aws-access-key-id
+    secretAccessKeyKey: aws-secret-access-key
+  # -- In split mode without a bucket: a ReadWriteMany claim (NFS, CephFS, Azure Files,
+  # Filestore) mounted in every pod and used as the blob folder.
+  persistence:
+    existingClaim: ""
+    mountPath: /blobs
+
+# -- Any other setting, as MODELSURE_<KEY> environment variables. Nested settings use a double
+# underscore. See engine/README.md for the list.
+settings: {}
+  # INGEST__RETENTION_DAYS: "30"
+  # INGEST__BODY_SAMPLE_RATE: "0.05"
+  # BUDGET__MAX_RUN_USD: "25"
+
+# -- modelsure.yaml, mounted at /etc/modelsure/modelsure.yaml. Use it for model endpoints and
+# judges; keys stay in environment variables (extraEnvFrom) and are named by api_key_env.
+config: {}
+  # endpoints:
+  #   - name: default
+  #     base_url: http://litellm.litellm.svc:4000/v1
+  #     api_key_env: LITELLM_API_KEY
+
+# -- Extra environment variables for every ModelSure container.
+extraEnv: []
+  # - name: LITELLM_API_KEY
+  #   valueFrom: {secretKeyRef: {name: litellm, key: master-key}}
+
+# -- Extra envFrom sources for every ModelSure container, e.g. a Secret of provider keys.
+extraEnvFrom: []
+
+# -- Extra volumes and mounts for every ModelSure pod (CA bundles, config files).
+extraVolumes: []
+extraVolumeMounts: []
+
+# -- Native sidecars and init containers for every ModelSure pod, e.g. the Cloud SQL Auth Proxy
+# as an init container with restartPolicy: Always.
+extraInitContainers: []
+extraContainers: []
+
+# -- Renders an ExternalSecret (External Secrets Operator) that writes a Secret named
+# `<release>-modelsure-external`. Point adminToken/database/blobStore.s3 existingSecret at it.
+externalSecret:
+  enabled: false
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: ""
+  # -- Keys to fetch, e.g. [{secretKey: database-url, remoteRef: {key: modelsure-database-url}}]
+  data: []
+
+serviceAccount:
+  create: true
+  # -- Defaults to the release's full name.
+  name: ""
+  # -- Pod identity for cloud storage and databases:
+  #   GKE  iam.gke.io/gcp-service-account: modelsure@PROJECT.iam.gserviceaccount.com
+  #   EKS  eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT:role/modelsure
+  #   AKS  azure.workload.identity/client-id: CLIENT_ID  (also set podLabels below)
+  annotations: {}
+  automountServiceAccountToken: false
+
+# -- Labels and annotations for every ModelSure pod. AKS workload identity needs
+# podLabels: {azure.workload.identity/use: "true"}.
+podLabels: {}
+podAnnotations: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+# -- Seconds a stopping pod gets to finish requests and jobs. Keep it above
+# WORKER__SHUTDOWN_GRACE_S (30 by default).
+terminationGracePeriodSeconds: 45
+
+# -- Spread replicas of each component across nodes and zones when the cluster allows it.
+topologySpread:
+  enabled: true
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+
+# -- The single pod of `mode: all`.
+all:
+  resources:
+    requests: {cpu: 250m, memory: 384Mi}
+    limits: {memory: 1Gi}
+
+# -- The web app and API (`mode: split`).
+api:
+  replicas: 2
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 768Mi}
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+
+# -- Receives traffic (`mode: split`). Stateless; scale it with request volume.
+ingest:
+  replicas: 2
+  resources:
+    requests: {cpu: 100m, memory: 192Mi}
+    limits: {memory: 512Mi}
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+
+# -- Builds benchmarks and runs comparisons (`mode: split`). Jobs are shared through the
+# database, so more replicas run more jobs at once.
+worker:
+  replicas: 1
+  resources:
+    requests: {cpu: 250m, memory: 384Mi}
+    limits: {memory: 1Gi}
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+
+# -- The data volume for `mode: all`: the SQLite database and, without a bucket, the blobs.
+persistence:
+  enabled: true
+  size: 10Gi
+  # -- Empty uses the cluster's default storage class.
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+  existingClaim: ""
+  annotations: {}
+
+# -- Runs `modelsure db upgrade` before each `helm upgrade` (Postgres only; with SQLite the pod
+# upgrades its own database on start). On first install the pods create the schema themselves.
+migrations:
+  enabled: true
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  resources:
+    requests: {cpu: 100m, memory: 192Mi}
+    limits: {memory: 512Mi}
+
+service:
+  type: ClusterIP
+  annotations: {}
+  # -- The app and API port (also ingest in `mode: all`).
+  port: 4000
+  # -- The ingest port in `mode: split`.
+  ingestPort: 4318
+
+# -- An Ingress for the app and ingest. /ingest goes to the ingest pods, everything else to the
+# app. Send SDK traffic to MODELSURE_ENDPOINT=https://<host>.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts: []
+    # - modelsure.example.com
+  tls: []
+    # - secretName: modelsure-tls
+    #   hosts: [modelsure.example.com]
+
+# -- A Gateway API HTTPRoute, as an alternative to the Ingress. Same routing.
+httpRoute:
+  enabled: false
+  annotations: {}
+  parentRefs: []
+    # - name: shared-gateway
+    #   namespace: gateway-infra
+    #   sectionName: https
+  hostnames: []
+
+# -- Restrict who can reach the pods and, optionally, what they can reach.
+networkPolicy:
+  enabled: false
+  # -- Peers allowed to reach the app and API port. Empty allows any source.
+  apiFrom: []
+    # - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+  # -- Peers allowed to reach the ingest port. Empty allows any source.
+  ingestFrom: []
+  egress:
+    # -- When true, pods may reach only DNS and the destinations in `to`: list your database,
+    # object store and model endpoints there. Use this for air-gapped installs.
+    restrict: false
+    to: []
+      # - to: [{ipBlock: {cidr: 10.0.0.0/8}}]
+      #   ports: [{port: 5432, protocol: TCP}]
+
+# -- Any other manifests to install with the release (strings are rendered as templates), such
+# as a ManagedCertificate on GKE or a Postgres for testing.
+extraObjects: []

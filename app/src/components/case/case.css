@@ -1,0 +1,101 @@
+/* Case internals: output panels, checks, judge, conversation, collapsibles, strata diff. */
+
+/* ---------------------------------------------------------------- collapsible */
+.collapsible { border-top: 1px solid var(--border); }
+.collapsible > summary {
+  display: flex; align-items: baseline; gap: var(--space-2); min-height: 32px; padding: 6px 0;
+  cursor: pointer; list-style: none; font-size: var(--text-sm); line-height: var(--leading-sm); color: var(--fg);
+}
+.collapsible > summary::-webkit-details-marker { display: none; }
+.collapsible > summary:hover .collapsible-title { color: var(--accent); }
+.collapsible > summary .chev { flex: none; align-self: center; color: var(--fg-subtle); transition: transform var(--duration-fast) var(--ease-out); }
+.collapsible[open] > summary .chev { transform: rotate(90deg); }
+.collapsible-title { font-weight: var(--weight-medium); }
+.collapsible-meta { color: var(--fg-subtle); font-size: var(--text-xs); min-width: 0; overflow-wrap: anywhere; }
+.collapsible-body { padding: 0 0 var(--space-3); }
+
+/* ---------------------------------------------------------------- outputs */
+.case-out, .msg-body {
+  margin: 0; padding: var(--space-3); min-width: 0;
+  font-family: var(--font-mono); font-feature-settings: var(--font-features-data);
+  font-size: var(--text-sm); line-height: var(--leading-sm); color: var(--fg);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-2);
+  max-height: 480px; overflow: auto;
+}
+.msg-prose { font-family: var(--font-sans); font-feature-settings: var(--font-features-ui); font-size: var(--text-base); line-height: var(--leading-base); }
+.case-out-tool { color: var(--fg-subtle); }
+.case-out-tool b { color: var(--syntax-function); font-weight: var(--weight-medium); }
+/* Words that differ: the diff tints from the syntax set (Iris tint = only in the baseline, Teal tint = only in
+   the contender), with an ink underline so the mark survives greyscale. Never green or red: those are verdicts. */
+mark.diff {
+  background: var(--bg-muted); color: var(--fg); border-radius: 2px;
+  box-shadow: inset 0 -1.5px 0 var(--fg-muted);
+}
+mark.diff-del { background: var(--syntax-deleted-bg); }
+mark.diff-ins { background: var(--syntax-inserted-bg); }
+
+.case-panel { display: grid; gap: var(--space-2); align-content: start; min-width: 0; }
+.case-panel-head { display: grid; gap: 2px; }
+.case-panel-title { font-size: var(--text-sm); line-height: var(--leading-sm); font-weight: var(--weight-semibold); }
+.case-panel-sub { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-muted); overflow-wrap: anywhere; }
+.case-panel-note { font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-subtle); }
+.case-panel-meta { font-family: var(--font-mono); font-feature-settings: var(--font-features-data); font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-subtle); }
+
+/* ---------------------------------------------------------------- checks */
+.checks { margin-top: var(--space-1); }
+.checks-head { display: flex; justify-content: space-between; gap: var(--space-3); font-size: var(--text-xs); line-height: var(--leading-xs); font-weight: var(--weight-medium); padding-bottom: var(--space-1); border-bottom: 1px solid var(--border); }
+.checks ul { list-style: none; }
+.check-row {
+  display: grid; grid-template-columns: 52px minmax(0, max-content) minmax(0, 1fr); gap: 0 var(--space-3);
+  padding: 5px 0; border-bottom: 1px solid var(--border); font-size: var(--text-xs); line-height: var(--leading-xs);
+}
+.check-result { font-family: var(--font-mono); color: var(--fg-subtle); }
+.check-fail .check-result, .check-differs .check-result { color: var(--fg); font-weight: var(--weight-medium); }
+.check-fail .check-result::before { content: ''; display: inline-block; width: 2px; height: 10px; background: var(--fg); margin-right: 5px; vertical-align: -1px; }
+.check-id { color: var(--fg); overflow-wrap: anywhere; }
+.check-kind { color: var(--fg-subtle); text-align: right; white-space: nowrap; }
+.check-desc { grid-column: 2 / -1; color: var(--fg-muted); }
+
+/* ---------------------------------------------------------------- judge */
+.judge { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-2); min-width: 0; }
+.judge-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); }
+.judge-head .mono { font-size: var(--text-xs); }
+.judge-score { margin-left: auto; font-size: var(--text-xs); color: var(--fg-muted); }
+.judge-score .num { color: var(--fg); white-space: pre; }
+.judge-orders { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-6); margin: 0; font-size: var(--text-xs); line-height: var(--leading-xs); }
+.judge-orders dt { color: var(--fg-subtle); }
+.judge-orders dd { margin: 0; color: var(--fg); }
+.judge-orders b { font-weight: var(--weight-medium); }
+.judge-none { font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-muted); }
+.judge-reason { font-size: var(--text-base); line-height: var(--leading-base); color: var(--fg); max-width: var(--prose-max); }
+
+/* ---------------------------------------------------------------- conversation */
+.convo { display: grid; gap: var(--space-2); }
+.msgs { list-style: none; display: grid; gap: var(--space-2); }
+.msg { display: grid; gap: 4px; min-width: 0; }
+.msg-role { font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-subtle); font-weight: var(--weight-medium); }
+.msg-user .msg-body { background: var(--bg); }
+.msg-body { max-height: 320px; }
+.bench-context { display: grid; }
+.bench-context .collapsible:last-child { border-bottom: 1px solid var(--border); }
+.tools { list-style: none; display: grid; gap: var(--space-3); }
+.tool-name { font-size: var(--text-xs); line-height: var(--leading-xs); margin-bottom: 4px; }
+.tool-name .mono { color: var(--fg); font-weight: var(--weight-medium); }
+
+/* ---------------------------------------------------------------- strata diff */
+.strata-diff { max-width: 560px; }
+.strata-diff .strata-max td { font-weight: var(--weight-medium); }
+
+/* ---------------------------------------------------------------- inline fields (Cases, Sources, Settings) */
+.field-inline { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-xs); color: var(--fg-muted); }
+.field-inline select, .field select, .field input[type='text'] {
+  height: var(--control-h-sm); padding: 0 var(--space-2); max-width: 100%;
+  border: 1px solid var(--border-control); border-radius: var(--radius-2); background: var(--bg); color: var(--fg);
+  font-family: var(--font-mono); font-size: var(--text-xs);
+}
+.field-inline select:hover, .field select:hover, .field input[type='text']:hover { border-color: var(--fg-subtle); }
+.field-inline select:focus-visible, .field select:focus-visible, .field input:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); outline: none; }
+/* Input error: 1.5 px ink border and the hint rewritten as the fix. Never red. */
+.field-inline [aria-invalid='true'], .field [aria-invalid='true'] { border-color: var(--fg); border-width: var(--border-width-strong); }
+

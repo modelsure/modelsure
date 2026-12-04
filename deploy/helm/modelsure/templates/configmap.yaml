@@ -1,0 +1,30 @@
+{{- include "modelsure.validate" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "modelsure.fullname" . }}
+  labels:
+    {{- include "modelsure.labels" . | nindent 4 }}
+data:
+  MODELSURE_DEPLOYMENT: {{ .Values.deployment | quote }}
+  MODELSURE_FEED: {{ .Values.feed | toString | quote }}
+  {{- with .Values.region }}
+  MODELSURE_REGION: {{ . | quote }}
+  {{- end }}
+  {{- with include "modelsure.blobUrl" . }}
+  MODELSURE_BLOB_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.blobStore.s3.endpoint }}
+  AWS_ENDPOINT_URL_S3: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.blobStore.s3.region }}
+  AWS_DEFAULT_REGION: {{ . | quote }}
+  {{- end }}
+  {{- if .Values.config }}
+  MODELSURE_CONFIG: /etc/modelsure/modelsure.yaml
+  modelsure.yaml: |
+    {{- toYaml .Values.config | nindent 4 }}
+  {{- end }}
+  {{- range $key, $value := .Values.settings }}
+  MODELSURE_{{ $key | upper }}: {{ $value | toString | quote }}
+  {{- end }}

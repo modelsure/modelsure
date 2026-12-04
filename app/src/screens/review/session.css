@@ -1,0 +1,70 @@
+/* Review session: one case at a time, keyboard first. */
+.label-page { max-width: 1280px; }
+
+.label-status {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 440px); grid-template-areas: 'now explain' 'bars explain';
+  gap: var(--space-3) var(--space-8); margin-top: var(--space-5);
+  padding: var(--space-4) 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+}
+.label-status.is-blind { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'now'; }
+.label-now { grid-area: now; display: grid; gap: var(--space-3); align-content: start; min-width: 0; }
+.label-line { font-size: var(--text-base); line-height: var(--leading-base); }
+.label-line .sep { padding: 0 0.5em; color: var(--fg-subtle); }
+.label-line .verdict { display: inline-flex; vertical-align: -1px; font-size: var(--text-base); }
+.label-line .num { font-weight: var(--weight-medium); }
+.label-status .progress { max-width: 560px; }
+.label-bars { grid-area: bars; display: grid; gap: var(--space-1); align-content: start; min-width: 0; }
+.label-bar { display: grid; grid-template-columns: 80px 240px auto; align-items: center; gap: var(--space-3); font-size: var(--text-xs); }
+.label-bar-name { color: var(--fg-muted); }
+.label-bar .interval { font-size: var(--text-xs); }
+.label-explain { grid-area: explain; font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-muted); display: grid; gap: var(--space-2); align-content: start; }
+.label-explain b { color: var(--fg); font-weight: var(--weight-medium); }
+
+.label-rules { margin-top: var(--space-5); display: grid; }
+.label-page > .criteria-keys { margin-top: var(--space-3); border-bottom: 1px solid var(--border); }
+.rules { list-style: none; display: grid; gap: var(--space-1); font-size: var(--text-sm); line-height: var(--leading-sm); max-width: 880px; }
+
+.pair { display: grid; gap: var(--space-4); margin-top: var(--space-5); }
+.pair-head .subtle { font-weight: var(--weight-regular); font-size: var(--text-xs); }
+.pair-outputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-5); }
+.pair-outputs .case-panel-title { font-family: var(--font-mono); font-size: var(--text-base); }
+.pair-outputs .case-panel-sub { font-family: var(--font-sans); color: var(--fg-subtle); }
+
+.label-actions {
+  position: sticky; bottom: 0; z-index: 1;
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  margin-top: var(--space-4); padding: var(--space-3) 0; background: var(--bg); border-top: 1px solid var(--border);
+}
+.label-actions .btn .kbd { height: 18px; min-width: 18px; }
+.label-actions-gap { flex: 1; }
+.label-keys { font-size: var(--text-xs); line-height: 22px; color: var(--fg-subtle); }
+.label-keys .kbd { height: 18px; min-width: 18px; }
+
+.label-done { display: grid; gap: var(--space-3); margin-top: var(--space-6); max-width: var(--prose-max); }
+.label-done-line { font-size: var(--text-base); line-height: var(--leading-base); }
+.label-done-line .verdict { display: inline-flex; vertical-align: -1px; font-size: var(--text-base); }
+.label-done .page-actions { flex-wrap: wrap; margin-top: var(--space-2); }
+.label-foot { margin-top: var(--space-6); }
+
+@media (max-width: 1000px) {
+  .label-status { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'now' 'bars' 'explain'; }
+}
+@media (max-width: 720px) {
+  .pair-outputs { grid-template-columns: minmax(0, 1fr); }
+  .label-bar { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .label-actions-gap { display: none; }
+  /* Phone: compact progress, then the pair; intervals and the explanation follow the labelling controls. */
+  .label-page { display: flex; flex-direction: column; }
+  .label-status { display: contents; }
+  .label-now { order: 1; margin-top: var(--space-4); padding-bottom: var(--space-3); border-bottom: 1px solid var(--border); gap: var(--space-2); }
+  .label-line { font-size: var(--text-sm); line-height: var(--leading-sm); }
+  .label-page > .error-line, .label-page > .criteria-keys { order: 2; }
+  .label-page > .pair, .label-page > .label-done, .label-page > .empty { order: 3; }
+  .label-page > .label-actions { order: 4; }
+  .label-page > .label-keys { order: 5; }
+  .label-page > .label-rules { order: 2; margin-top: var(--space-3); }
+  .label-bars { order: 7; margin-top: var(--space-5); padding-top: var(--space-4); border-top: 1px solid var(--border); }
+  .label-explain { order: 8; margin-top: var(--space-4); }
+  .label-page > .label-foot { order: 9; }
+  .pair { margin-top: var(--space-4); }
+}

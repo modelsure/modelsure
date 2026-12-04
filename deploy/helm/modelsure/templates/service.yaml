@@ -1,0 +1,26 @@
+{{- range $component := splitList " " (include "modelsure.components" .) }}
+{{- if ne $component "worker" }}
+{{- $ctx := dict "root" $ "component" $component }}
+{{- $port := ternary $.Values.service.ingestPort $.Values.service.port (eq $component "ingest") }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "modelsure.fullname" $ }}-{{ $component }}
+  labels:
+    {{- include "modelsure.componentLabels" $ctx | nindent 4 }}
+  {{- with $.Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $.Values.service.type }}
+  selector:
+    {{- include "modelsure.componentSelector" $ctx | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
+{{- end }}

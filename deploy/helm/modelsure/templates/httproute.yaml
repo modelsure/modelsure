@@ -1,0 +1,37 @@
+{{- if .Values.httpRoute.enabled }}
+{{- if not .Values.httpRoute.parentRefs }}
+{{- fail "httpRoute.parentRefs: name the Gateway this route attaches to." }}
+{{- end }}
+{{- $fullname := include "modelsure.fullname" . }}
+{{- $split := eq .Values.mode "split" }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "modelsure.labels" . | nindent 4 }}
+  {{- with .Values.httpRoute.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- toYaml .Values.httpRoute.parentRefs | nindent 4 }}
+  {{- with .Values.httpRoute.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- if $split }}
+    - matches:
+        - path: {type: PathPrefix, value: /ingest}
+      backendRefs:
+        - name: {{ $fullname }}-ingest
+          port: {{ .Values.service.ingestPort }}
+    {{- end }}
+    - matches:
+        - path: {type: PathPrefix, value: /}
+      backendRefs:
+        - name: {{ $fullname }}-{{ ternary "api" "all" $split }}
+          port: {{ .Values.service.port }}
+{{- end }}

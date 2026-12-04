@@ -1,0 +1,447 @@
+/*
+ * ModelSure design tokens · v1.2 · 2026-12-04
+ * v1.2: Mulberry. Neutrals carry a mulberry undertone; saturated brand only in
+ * small precise places (link, focus, selection, current nav). New: --brand-*,
+ * --gradient-brand. Every v1.0/v1.1 token name still works.
+ * Source of truth: brand/guidelines.md. Same values in brand/tokens.json.
+ *
+ * Import as-is. Light is the default; dark applies with
+ * [data-theme="dark"] on any element, or with the OS setting when no
+ * data-theme is set. [data-theme="light"] forces light inside a dark page.
+ *
+ * Fonts are not loaded here (the self-hosted app must never call a font
+ * CDN). Install and import once per app:
+ *   npm i @fontsource-variable/inter @fontsource-variable/jetbrains-mono
+ *   import "@fontsource-variable/inter";
+ *   import "@fontsource-variable/jetbrains-mono";
+ */
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Neutrals: graphite with a mulberry undertone. The ground carries the brand. */
+  --bg: #ffffff;
+  --bg-subtle: #fbf8fb;       /* table header, code block, terminal, sidebar */
+  --bg-muted: #f4eff3;        /* hover, noise-floor band */
+  --fg: #150f15;              /* ink: headings, body, numbers, secondary actions */
+  --fg-muted: #575056;        /* secondary text, intervals in text */
+  --fg-subtle: #6d676c;       /* captions, placeholders, n= */
+  --fg-on-ink: #ffffff;       /* text on --fg fills */
+  --border: #e7e2e7;          /* hairlines, table rules */
+  --border-strong: #d3cdd2;   /* section rules, secondary button */
+  --border-control: #8a8489;  /* input boundaries (3:1 on --bg) */
+
+  /* Brand: Mulberry, h 328. Scale for reference; use the semantic names below. */
+  --brand-50: #fef3fd;
+  --brand-100: #fae5f9;
+  --brand-200: #f3cff1;
+  --brand-300: #e5b0e2;
+  --brand-400: #ca8bc8;
+  --brand-500: #b16caf;
+  --brand-600: #995398;
+  --brand-700: #7e3f7c;
+  --brand-800: #622d61;
+  --brand-900: #461e46;
+  --brand-950: #290f28;
+  --brand: #4a2649;          /* primary button fill: deep, low-chroma */
+  --brand-hover: #5d335c;
+  --brand-active: #3a1c39;
+  --brand-fg: #ffffff;       /* text on --brand */
+  --brand-text: #7e3f7c;     /* links, current nav, focus, selected-row bar */
+  --brand-subtle: #faf1f9;   /* selected row, active nav item, note callout */
+  --brand-border: #e5d0e3;   /* edge of a brand-subtle surface */
+  --gradient-brand: radial-gradient(120% 90% at 50% -20%, #f9ebf8 0%, rgb(255 255 255 / 0) 60%); /* hero background and social card only */
+
+  /* Accent: interaction only (link, focus, selection, current nav) */
+  --accent: var(--brand-text);
+  --accent-subtle: var(--brand-subtle);
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+  --selection: #f4dcf2;
+
+  /* Verdicts: the only status colours. Red is vermilion (h 31), far from Mulberry. */
+  --verdict-switch: #047b37;
+  --verdict-switch-bg: #e2f9e6;
+  --verdict-dont-switch: #cc2a15;
+  --verdict-dont-switch-bg: #feeeeb;
+  --verdict-insufficient: #575056;
+  --verdict-insufficient-bg: #f4eff3;
+
+  /* Data: interval bars and baselines. Neutral; never brand. */
+  --data-baseline: #6d676c;   /* zero line = what you run today */
+  --data-point: #150f15;      /* point estimate tick */
+  --data-margin: #8a8489;     /* non-inferiority margin, dashed */
+  --data-interval: #575056;   /* interval when not tied to a verdict */
+  --data-noise: #f4eff3;      /* noise-floor band */
+  --data-track: #e7e2e7;      /* axis track, gridlines */
+
+  /* Channel colours. hue-1 is the brand; 2-5 are quiet supporting hues (C 0.10).
+     --hue-N is text-safe (AA on its tint and every ground). Never a verdict. */
+  --hue-1: var(--brand-text);   /* Mulberry */
+  --hue-1-bg: var(--brand-subtle);
+  --hue-2: #016569;       /* Teal */
+  --hue-2-bg: #eafbfc;
+  --hue-3: #5e5a9a;       /* Iris */
+  --hue-3-bg: #f6f6ff;
+  --hue-4: #39659b;       /* Blue */
+  --hue-4-bg: #f2f7fe;
+  --hue-5: #71640b;       /* Lemon (olive as text in light) */
+  --hue-5-bg: #f9f7ea;
+  /* Categorical fills: lightness-stepped so series survive CVD and greyscale. Always labelled. */
+  --cat-1: #662e65;   /* Mulberry */
+  --cat-2: #02787d;   /* Teal */
+  --cat-3: #85b3f7;   /* Blue */
+  --cat-4: #f1e16b;   /* Lemon */
+  --cat-5: #8b80ca;   /* Iris */
+  --cat-6: #2c272c;   /* Slate, for "other" */
+
+  /* Syntax (code blocks on --bg-subtle) */
+  --syntax-keyword: var(--hue-3);
+  --syntax-string: var(--hue-2);
+  --syntax-number: var(--hue-4);
+  --syntax-function: var(--hue-1);
+  --syntax-property: var(--fg);
+  --syntax-type: var(--hue-4);
+  --syntax-variable: var(--fg);
+  --syntax-punctuation: var(--fg-muted);
+  --syntax-comment: var(--fg-subtle);
+  --syntax-inserted-bg: var(--hue-2-bg);
+  --syntax-deleted-bg: var(--hue-3-bg);
+  /* Terminal (verdict words keep --verdict-*) */
+  --term-prompt: var(--fg-subtle);
+  --term-command: var(--fg);
+  --term-flag: var(--hue-3);
+  --term-path: var(--hue-2);
+  --term-info: var(--hue-1);
+  --term-attention: var(--hue-5);
+  --term-dim: var(--fg-subtle);
+  /* Callouts (docs, marketing): tinted ground, coloured title and 2px rule only */
+  --callout-note: var(--hue-1);
+  --callout-note-bg: var(--hue-1-bg);
+  --callout-tip: var(--hue-2);
+  --callout-tip-bg: var(--hue-2-bg);
+  --callout-important: var(--hue-3);
+  --callout-important-bg: var(--hue-3-bg);
+  --callout-caution: var(--hue-5);
+  --callout-caution-bg: var(--hue-5-bg);
+
+  /* Elevation: one shadow, for floating layers only */
+  --shadow-float: 0 0 0 1px rgb(21 15 21 / 0.08), 0 8px 24px -6px rgb(21 15 21 / 0.16);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Neutrals: graphite with a mulberry undertone. The ground carries the brand. */
+  --bg: #0f080f;
+  --bg-subtle: #160e16;       /* table header, code block, terminal, sidebar */
+  --bg-muted: #1f161f;        /* hover, noise-floor band */
+  --fg: #f4f0f4;              /* ink: headings, body, numbers, secondary actions */
+  --fg-muted: #c0b7c0;        /* secondary text, intervals in text */
+  --fg-subtle: #a59ba4;       /* captions, placeholders, n= */
+  --fg-on-ink: #0f080f;       /* text on --fg fills */
+  --border: #2a2029;          /* hairlines, table rules */
+  --border-strong: #3c313b;   /* section rules, secondary button */
+  --border-control: #726872;  /* input boundaries (3:1 on --bg) */
+
+  /* Brand: Mulberry, h 328. Scale for reference; use the semantic names below. */
+  --brand-50: #fef3fd;
+  --brand-100: #fae5f9;
+  --brand-200: #f3cff1;
+  --brand-300: #e5b0e2;
+  --brand-400: #ca8bc8;
+  --brand-500: #b16caf;
+  --brand-600: #995398;
+  --brand-700: #7e3f7c;
+  --brand-800: #622d61;
+  --brand-900: #461e46;
+  --brand-950: #290f28;
+  --brand: #694367;          /* primary button fill: deep, low-chroma */
+  --brand-hover: #795077;
+  --brand-active: #5d385c;
+  --brand-fg: #f4f0f4;       /* text on --brand */
+  --brand-text: #dcabda;     /* links, current nav, focus, selected-row bar */
+  --brand-subtle: #201320;   /* selected row, active nav item, note callout */
+  --brand-border: #462e45;   /* edge of a brand-subtle surface */
+  --gradient-brand: radial-gradient(120% 90% at 50% -20%, #2b172a 0%, rgb(15 8 15 / 0) 60%); /* hero background and social card only */
+
+  /* Accent: interaction only (link, focus, selection, current nav) */
+  --accent: var(--brand-text);
+  --accent-subtle: var(--brand-subtle);
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+  --selection: #432742;
+
+  /* Verdicts: the only status colours. Red is vermilion (h 31), far from Mulberry. */
+  --verdict-switch: #53d277;
+  --verdict-switch-bg: #102b17;
+  --verdict-dont-switch: #fc765b;
+  --verdict-dont-switch-bg: #3c1711;
+  --verdict-insufficient: #c0b7c0;
+  --verdict-insufficient-bg: #1f161f;
+
+  /* Data: interval bars and baselines. Neutral; never brand. */
+  --data-baseline: #a59ba4;   /* zero line = what you run today */
+  --data-point: #f4f0f4;      /* point estimate tick */
+  --data-margin: #726872;     /* non-inferiority margin, dashed */
+  --data-interval: #c0b7c0;   /* interval when not tied to a verdict */
+  --data-noise: #1f161f;      /* noise-floor band */
+  --data-track: #2a2029;      /* axis track, gridlines */
+
+  /* Channel colours. hue-1 is the brand; 2-5 are quiet supporting hues (C 0.10).
+     --hue-N is text-safe (AA on its tint and every ground). Never a verdict. */
+  --hue-1: var(--brand-text);   /* Mulberry */
+  --hue-1-bg: var(--brand-subtle);
+  --hue-2: #6bd8de;       /* Teal */
+  --hue-2-bg: #051c1e;
+  --hue-3: #bdbcfe;       /* Iris */
+  --hue-3-bg: #171626;
+  --hue-4: #9dc7fe;       /* Blue */
+  --hue-4-bg: #0f1926;
+  --hue-5: #d3c678;       /* Lemon (olive as text in light) */
+  --hue-5-bg: #1b1908;
+  /* Categorical fills: lightness-stepped so series survive CVD and greyscale. Always labelled. */
+  --cat-1: #8a5089;   /* Mulberry */
+  --cat-2: #0a999f;   /* Teal */
+  --cat-3: #a0c6ff;   /* Blue */
+  --cat-4: #f7e872;   /* Lemon */
+  --cat-5: #a498e5;   /* Iris */
+  --cat-6: #4b454b;   /* Slate, for "other" */
+
+  /* Syntax (code blocks on --bg-subtle) */
+  --syntax-keyword: var(--hue-3);
+  --syntax-string: var(--hue-2);
+  --syntax-number: var(--hue-4);
+  --syntax-function: var(--hue-1);
+  --syntax-property: var(--fg);
+  --syntax-type: var(--hue-4);
+  --syntax-variable: var(--fg);
+  --syntax-punctuation: var(--fg-muted);
+  --syntax-comment: var(--fg-subtle);
+  --syntax-inserted-bg: var(--hue-2-bg);
+  --syntax-deleted-bg: var(--hue-3-bg);
+  /* Terminal (verdict words keep --verdict-*) */
+  --term-prompt: var(--fg-subtle);
+  --term-command: var(--fg);
+  --term-flag: var(--hue-3);
+  --term-path: var(--hue-2);
+  --term-info: var(--hue-1);
+  --term-attention: var(--hue-5);
+  --term-dim: var(--fg-subtle);
+  /* Callouts (docs, marketing): tinted ground, coloured title and 2px rule only */
+  --callout-note: var(--hue-1);
+  --callout-note-bg: var(--hue-1-bg);
+  --callout-tip: var(--hue-2);
+  --callout-tip-bg: var(--hue-2-bg);
+  --callout-important: var(--hue-3);
+  --callout-important-bg: var(--hue-3-bg);
+  --callout-caution: var(--hue-5);
+  --callout-caution-bg: var(--hue-5-bg);
+
+  /* Elevation: one shadow, for floating layers only */
+  --shadow-float: 0 0 0 1px rgb(255 255 255 / 0.07), 0 8px 24px -6px rgb(0 0 0 / 0.6);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    /* Neutrals: graphite with a mulberry undertone. The ground carries the brand. */
+    --bg: #0f080f;
+    --bg-subtle: #160e16;       /* table header, code block, terminal, sidebar */
+    --bg-muted: #1f161f;        /* hover, noise-floor band */
+    --fg: #f4f0f4;              /* ink: headings, body, numbers, secondary actions */
+    --fg-muted: #c0b7c0;        /* secondary text, intervals in text */
+    --fg-subtle: #a59ba4;       /* captions, placeholders, n= */
+    --fg-on-ink: #0f080f;       /* text on --fg fills */
+    --border: #2a2029;          /* hairlines, table rules */
+    --border-strong: #3c313b;   /* section rules, secondary button */
+    --border-control: #726872;  /* input boundaries (3:1 on --bg) */
+
+    /* Brand: Mulberry, h 328. Scale for reference; use the semantic names below. */
+    --brand-50: #fef3fd;
+    --brand-100: #fae5f9;
+    --brand-200: #f3cff1;
+    --brand-300: #e5b0e2;
+    --brand-400: #ca8bc8;
+    --brand-500: #b16caf;
+    --brand-600: #995398;
+    --brand-700: #7e3f7c;
+    --brand-800: #622d61;
+    --brand-900: #461e46;
+    --brand-950: #290f28;
+    --brand: #694367;          /* primary button fill: deep, low-chroma */
+    --brand-hover: #795077;
+    --brand-active: #5d385c;
+    --brand-fg: #f4f0f4;       /* text on --brand */
+    --brand-text: #dcabda;     /* links, current nav, focus, selected-row bar */
+    --brand-subtle: #201320;   /* selected row, active nav item, note callout */
+    --brand-border: #462e45;   /* edge of a brand-subtle surface */
+    --gradient-brand: radial-gradient(120% 90% at 50% -20%, #2b172a 0%, rgb(15 8 15 / 0) 60%); /* hero background and social card only */
+
+    /* Accent: interaction only (link, focus, selection, current nav) */
+    --accent: var(--brand-text);
+    --accent-subtle: var(--brand-subtle);
+    --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+    --selection: #432742;
+
+    /* Verdicts: the only status colours. Red is vermilion (h 31), far from Mulberry. */
+    --verdict-switch: #53d277;
+    --verdict-switch-bg: #102b17;
+    --verdict-dont-switch: #fc765b;
+    --verdict-dont-switch-bg: #3c1711;
+    --verdict-insufficient: #c0b7c0;
+    --verdict-insufficient-bg: #1f161f;
+
+    /* Data: interval bars and baselines. Neutral; never brand. */
+    --data-baseline: #a59ba4;   /* zero line = what you run today */
+    --data-point: #f4f0f4;      /* point estimate tick */
+    --data-margin: #726872;     /* non-inferiority margin, dashed */
+    --data-interval: #c0b7c0;   /* interval when not tied to a verdict */
+    --data-noise: #1f161f;      /* noise-floor band */
+    --data-track: #2a2029;      /* axis track, gridlines */
+
+    /* Channel colours. hue-1 is the brand; 2-5 are quiet supporting hues (C 0.10).
+       --hue-N is text-safe (AA on its tint and every ground). Never a verdict. */
+    --hue-1: var(--brand-text);   /* Mulberry */
+    --hue-1-bg: var(--brand-subtle);
+    --hue-2: #6bd8de;       /* Teal */
+    --hue-2-bg: #051c1e;
+    --hue-3: #bdbcfe;       /* Iris */
+    --hue-3-bg: #171626;
+    --hue-4: #9dc7fe;       /* Blue */
+    --hue-4-bg: #0f1926;
+    --hue-5: #d3c678;       /* Lemon (olive as text in light) */
+    --hue-5-bg: #1b1908;
+    /* Categorical fills: lightness-stepped so series survive CVD and greyscale. Always labelled. */
+    --cat-1: #8a5089;   /* Mulberry */
+    --cat-2: #0a999f;   /* Teal */
+    --cat-3: #a0c6ff;   /* Blue */
+    --cat-4: #f7e872;   /* Lemon */
+    --cat-5: #a498e5;   /* Iris */
+    --cat-6: #4b454b;   /* Slate, for "other" */
+
+    /* Syntax (code blocks on --bg-subtle) */
+    --syntax-keyword: var(--hue-3);
+    --syntax-string: var(--hue-2);
+    --syntax-number: var(--hue-4);
+    --syntax-function: var(--hue-1);
+    --syntax-property: var(--fg);
+    --syntax-type: var(--hue-4);
+    --syntax-variable: var(--fg);
+    --syntax-punctuation: var(--fg-muted);
+    --syntax-comment: var(--fg-subtle);
+    --syntax-inserted-bg: var(--hue-2-bg);
+    --syntax-deleted-bg: var(--hue-3-bg);
+    /* Terminal (verdict words keep --verdict-*) */
+    --term-prompt: var(--fg-subtle);
+    --term-command: var(--fg);
+    --term-flag: var(--hue-3);
+    --term-path: var(--hue-2);
+    --term-info: var(--hue-1);
+    --term-attention: var(--hue-5);
+    --term-dim: var(--fg-subtle);
+    /* Callouts (docs, marketing): tinted ground, coloured title and 2px rule only */
+    --callout-note: var(--hue-1);
+    --callout-note-bg: var(--hue-1-bg);
+    --callout-tip: var(--hue-2);
+    --callout-tip-bg: var(--hue-2-bg);
+    --callout-important: var(--hue-3);
+    --callout-important-bg: var(--hue-3-bg);
+    --callout-caution: var(--hue-5);
+    --callout-caution-bg: var(--hue-5-bg);
+
+    /* Elevation: one shadow, for floating layers only */
+    --shadow-float: 0 0 0 1px rgb(255 255 255 / 0.07), 0 8px 24px -6px rgb(0 0 0 / 0.6);
+  }
+}
+
+:root {
+  /* Type families */
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-features-ui: "cv05";                    /* l with tail: tells l, I, 1 apart in model names */
+  --font-features-data: "tnum", "zero", "cv05";  /* tabular figures, slashed zero */
+
+  /* Weights */
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* Type scale: size / line height / tracking */
+  --text-2xs: 0.6875rem;  --leading-2xs: 1rem;      --tracking-2xs: 0.01em;   /* 11 caption, axis */
+  --text-xs: 0.75rem;     --leading-xs: 1rem;       --tracking-xs: 0.005em;   /* 12 meta, n= */
+  --text-sm: 0.8125rem;   --leading-sm: 1.25rem;    --tracking-sm: 0;         /* 13 table, matrix */
+  --text-base: 0.875rem;  --leading-base: 1.375rem; --tracking-base: 0;       /* 14 app body */
+  --text-md: 1rem;        --leading-md: 1.625rem;   --tracking-md: -0.005em;  /* 16 docs body */
+  --text-lg: 1.25rem;     --leading-lg: 1.75rem;    --tracking-lg: -0.012em;  /* 20 section */
+  --text-xl: 1.5rem;      --leading-xl: 2rem;       --tracking-xl: -0.018em;  /* 24 page title */
+  --text-2xl: 2rem;       --leading-2xl: 2.5rem;    --tracking-2xl: -0.022em; /* 32 */
+  --text-3xl: 2.75rem;    --leading-3xl: 3.25rem;   --tracking-3xl: -0.028em; /* 44 */
+  --text-4xl: 3.75rem;    --leading-4xl: 4rem;      --tracking-4xl: -0.034em; /* 60 marketing only */
+
+  /* Space: 4px base */
+  --space-0: 0;
+  --space-px: 1px;
+  --space-1: 0.25rem;  /* 4 */
+  --space-2: 0.5rem;   /* 8 */
+  --space-3: 0.75rem;  /* 12 */
+  --space-4: 1rem;     /* 16 */
+  --space-5: 1.25rem;  /* 20 */
+  --space-6: 1.5rem;   /* 24 */
+  --space-8: 2rem;     /* 32 */
+  --space-10: 2.5rem;  /* 40 */
+  --space-12: 3rem;    /* 48 */
+  --space-16: 4rem;    /* 64 */
+  --space-24: 6rem;    /* 96 */
+  --space-32: 8rem;    /* 128 */
+
+  /* Radius: small and few */
+  --radius-0: 0;
+  --radius-1: 2px;     /* tags, kbd, verdict chip */
+  --radius-2: 4px;     /* buttons, inputs, code blocks */
+  --radius-3: 6px;     /* popovers, dialogs */
+  --radius-full: 9999px; /* verdict disc and ring only */
+
+  /* Borders */
+  --border-width: 1px;
+  --border-width-strong: 1.5px;
+
+  /* Sizes */
+  --control-h-sm: 1.75rem;  /* 28 */
+  --control-h-md: 2rem;     /* 32 */
+  --control-h-lg: 2.5rem;   /* 40 */
+  --row-h-dense: 2rem;      /* 32 table row */
+  --row-h: 2.5rem;          /* 40 table row */
+  --matrix-cell-h: 5rem;    /* 80 */
+  --matrix-cell-w: 13.5rem; /* 216 */
+  --interval-bar-w: 11.5rem;/* 184 = cell width minus padding */
+  --interval-bar-h: 1rem;   /* 16 */
+  --verdict-mark: 0.625rem; /* 10 */
+  --nav-w: 14rem;           /* 224 */
+  --content-max: 75rem;     /* 1200 */
+  --prose-max: 42rem;       /* 672 */
+  --grid-columns: 12;
+  --grid-gutter: 1.5rem;
+
+  /* Motion */
+  --duration-instant: 0ms;
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 240ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Layers */
+  --z-nav: 10;
+  --z-popover: 20;
+  --z-dialog: 30;
+  --z-toast: 40;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+    --duration-base: 0ms;
+    --duration-slow: 0ms;
+  }
+}

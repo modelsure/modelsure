@@ -1,0 +1,29 @@
+{
+  "about": "Shared test vectors for the scrubbing rules in the Python SDK (modelsure.sdk.scrub) and the TypeScript SDK (sdk/js/src/scrub.ts). Both test suites read this file, so the two SDKs mask exactly the same text. Every key below is fake.",
+  "vectors": [
+    { "name": "email", "input": "Write to ada.lovelace@example.com about the invoice.", "expected": "Write to [redacted:email] about the invoice." },
+    { "name": "email and card in one sentence", "input": "From bob@example.org: my card is 5555555555554444.", "expected": "From [redacted:email]: my card is [redacted:card]." },
+    { "name": "card with spaces", "input": "Card 4111 1111 1111 1111 expires 12/29", "expected": "Card [redacted:card] expires 12/29" },
+    { "name": "card with dashes", "input": "4242-4242-4242-4242", "expected": "[redacted:card]" },
+    { "name": "long number that fails the Luhn check is kept", "input": "Order 1234 5678 9012 3456 shipped", "expected": "Order 1234 5678 9012 3456 shipped" },
+    { "name": "phone-length numbers are kept", "input": "Call 020 7946 0958 before 5pm", "expected": "Call 020 7946 0958 before 5pm" },
+    { "name": "bearer token", "input": "Authorization: Bearer abc.def-ghi_jkl123", "expected": "Authorization: Bearer [redacted:token]" },
+    { "name": "bearer token, lower case", "input": "send bearer abcdefgh12345 with it", "expected": "send bearer [redacted:token] with it" },
+    { "name": "OpenAI-style key in an assignment", "input": "OPENAI_API_KEY=sk-proj-EXAMPLEnotARealKey0000000000", "expected": "OPENAI_API_KEY=[redacted:key]" },
+    { "name": "Anthropic-style key", "input": "key sk-ant-api03-EXAMPLE_not_a_real_key_000 here", "expected": "key [redacted:key] here" },
+    { "name": "AWS access key id", "input": "aws_access_key_id = AKIAIOSFODNN7EXAMPLE", "expected": "aws_access_key_id = [redacted:key]" },
+    { "name": "GitHub token", "input": "token ghp_EXAMPLE00000000000000000000000000000", "expected": "token [redacted:key]" },
+    { "name": "Slack token", "input": "slack: xoxb-EXAMPLE-NOT-A-REAL-TOKEN", "expected": "slack: [redacted:key]" },
+    { "name": "Google API key", "input": "maps AIzaEXAMPLE-not-a-real-key-000000000000 ok", "expected": "maps [redacted:key] ok" },
+    { "name": "Stripe restricted test key", "input": "rk_test_EXAMPLE0000000000000", "expected": "[redacted:key]" },
+    { "name": "JSON web token", "input": "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlLWhlcmU end", "expected": "jwt [redacted:token] end" },
+    { "name": "private key block", "input": "before\n-----BEGIN PRIVATE KEY-----\nnot-a-real-key\nmore-lines\n-----END PRIVATE KEY-----\nafter", "expected": "before\n[redacted:private-key]\nafter" },
+    { "name": "password with quotes", "input": "password: \"hunter2!\"", "expected": "password: \"[redacted:secret]\"" },
+    { "name": "secret in JSON", "input": "{\"api_key\": \"abc123xyz789\"}", "expected": "{\"api_key\": \"[redacted:secret]\"}" },
+    { "name": "secret in an environment line", "input": "DB_PASSWORD=correct-horse", "expected": "DB_PASSWORD=[redacted:secret]" },
+    { "name": "token in a URL", "input": "https://example.test/callback?token=abcdef123456&next=1", "expected": "https://example.test/callback?token=[redacted:secret]&next=1" },
+    { "name": "token counts are not secrets", "input": "max_tokens=1024 and tokens: 5000", "expected": "max_tokens=1024 and tokens: 5000" },
+    { "name": "words that start like keys", "input": "The task-runner used the skeleton key in 12 seconds.", "expected": "The task-runner used the skeleton key in 12 seconds." },
+    { "name": "already scrubbed text is unchanged", "input": "[redacted:email] and [redacted:key] and password=[redacted:secret]", "expected": "[redacted:email] and [redacted:key] and password=[redacted:secret]" }
+  ]
+}

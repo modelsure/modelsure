@@ -1,0 +1,10 @@
+# The smallest useful install: one pod, SQLite on a 5 GiB volume, reached with port-forward.
+#
+#   helm install modelsure ./deploy/helm/modelsure -f deploy/helm/modelsure/values-minimal.yaml
+mode: all
+persistence:
+  size: 5Gi
+all:
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 768Mi}

@@ -1,0 +1,59 @@
+/* Demo strip: quiet, mono, clearly outside the product. */
+.demobar {
+  position: relative; z-index: calc(var(--z-nav) + 1);
+  display: flex; align-items: center; gap: var(--space-4); height: 32px; padding: 0 var(--space-5);
+  background: var(--bg-subtle); border-bottom: 1px dashed var(--border-strong);
+  font-family: var(--font-mono); font-feature-settings: var(--font-features-data); font-size: var(--text-xs); color: var(--fg-muted);
+  white-space: nowrap; overflow-x: auto; overflow-y: visible; scrollbar-width: none;
+}
+.demobar::-webkit-scrollbar { display: none; }
+.demobar-tag { color: var(--fg); font-weight: var(--weight-medium); }
+.demobar-field { display: inline-flex; align-items: center; gap: var(--space-2); }
+.demobar-field select {
+  height: 22px; padding: 0 4px; border: 1px solid var(--border-strong); border-radius: var(--radius-1);
+  background: var(--bg); color: var(--fg); font: inherit;
+}
+.demobar-field select:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+.demobar-state { margin-left: auto; }
+.demobar-walk { display: inline-flex; align-items: center; gap: var(--space-3); }
+.demobar-btn {
+  height: 22px; padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-1);
+  background: var(--bg); color: var(--fg); font: inherit; cursor: pointer;
+}
+.demobar-btn[aria-expanded='true'] { background: var(--bg-muted); }
+.demobar-step { color: var(--fg); }
+.demobar-link { color: var(--accent); }
+
+.demo-pop {
+  position: fixed; top: 36px; left: var(--space-5); z-index: var(--z-popover);
+  width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 64px); overflow: auto;
+  padding: var(--space-3); background: var(--bg); border-radius: var(--radius-3); box-shadow: var(--shadow-float);
+  white-space: normal; font-family: var(--font-sans); font-feature-settings: var(--font-features-ui); color: var(--fg);
+}
+.demo-pop-head { font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-muted); padding: 0 var(--space-2) var(--space-2); }
+.demo-pop-head b { color: var(--fg); font-weight: var(--weight-semibold); display: block; font-size: var(--text-sm); }
+.demo-steps { list-style: none; display: grid; }
+.demo-steps a {
+  display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: var(--space-2); padding: var(--space-2);
+  border-radius: var(--radius-2); color: var(--fg); text-decoration: none; font-size: var(--text-sm); line-height: var(--leading-sm);
+}
+.demo-steps a:hover { background: var(--bg-subtle); }
+.demo-steps a[aria-current='step'] { background: var(--accent-subtle); box-shadow: inset 2px 0 0 var(--accent); }
+.demo-steps b { font-weight: var(--weight-medium); }
+.demo-n { font-family: var(--font-mono); color: var(--fg-subtle); }
+.demo-look { color: var(--fg-muted); }
+
+@media (max-width: 720px) {
+  .demobar { padding: 0 var(--space-4); gap: var(--space-3); }
+  .demo-pop { left: 16px; }
+}
+
+@media (max-width: 720px) {
+  .demobar-field > span:first-child { display: none; }
+  .demobar-field select { max-width: 40vw; }
+  /* Wrap instead of scrolling sideways: scenario and state on one line, the walkthrough on the next. */
+  .demobar { flex-wrap: wrap; height: auto; min-height: 32px; padding: var(--space-1) var(--space-4); row-gap: var(--space-1); overflow: visible; white-space: normal; }
+  .demobar-walk { order: 1; flex: 1 1 100%; min-width: 0; flex-wrap: wrap; row-gap: 0; }
+  .demobar-step { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; }
+  .demo-pop { top: 64px; max-height: calc(100dvh - 80px); }
+}

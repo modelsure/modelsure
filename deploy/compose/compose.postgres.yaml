@@ -1,0 +1,136 @@
+# ModelSure split into its three roles, with Postgres and an S3-compatible object store: the same
+# shape as a production install, on one machine. Use it to try that shape, or as a starting point
+# for a VM. Each role can be scaled on its own, for example `--scale worker=3`.
+#
+#   cp .env.example .env            # then set the passwords and MODELSURE_ADMIN_TOKEN
+#   docker compose -f compose.postgres.yaml up -d --build
+#
+#   api      the web app and API       http://localhost:4000
+#   ingest   receives traffic          http://localhost:4318/ingest/v1
+#   worker   builds benchmarks and runs comparisons
+#
+# SeaweedFS stands in for your object store here. In production point MODELSURE_BLOB_URL at your
+# own bucket (S3, GCS, or an on-premise store such as Ceph or MinIO) and drop that service.
+
+name: modelsure-split
+
+x-modelsure: &modelsure
+  image: ${MODELSURE_IMAGE:-ghcr.io/modelsure/modelsure:latest}
+  restart: unless-stopped
+  env_file:
+    - path: .env
+      required: false
+  environment: &modelsure-env
+    MODELSURE_DATABASE_URL: postgresql://modelsure:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/modelsure
+    MODELSURE_BLOB_URL: s3://modelsure/blobs
+    AWS_ENDPOINT_URL_S3: http://objectstore:8333
+    AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?Set S3_ACCESS_KEY in .env}
+    AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?Set S3_SECRET_KEY in .env}
+    AWS_DEFAULT_REGION: us-east-1
+  # Postgres and the bucket hold everything; /data is only a scratch folder here.
+  read_only: true
+  tmpfs:
+    - /tmp
+    - /data:uid=10001,gid=10001
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  stop_grace_period: 40s
+
+services:
+  migrate:
+    <<: *modelsure
+    build:
+      context: ../..
+    command: ["db", "upgrade"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *modelsure
+    environment:
+      <<: *modelsure-env
+      MODELSURE_MODE: api
+      MODELSURE_ADMIN_TOKEN: ${MODELSURE_ADMIN_TOKEN:?Set MODELSURE_ADMIN_TOKEN in .env first (see .env.example)}
+    ports:
+      - ${MODELSURE_BIND:-127.0.0.1}:${MODELSURE_PORT:-4000}:4000
+    depends_on: &after-migrate
+      migrate:
+        condition: service_completed_successfully
+      bucket:
+        condition: service_completed_successfully
+
+  ingest:
+    <<: *modelsure
+    environment:
+      <<: *modelsure-env
+      MODELSURE_MODE: ingest
+    ports:
+      - ${MODELSURE_BIND:-127.0.0.1}:${MODELSURE_INGEST_PORT:-4318}:4318
+    depends_on: *after-migrate
+
+  worker:
+    <<: *modelsure
+    environment:
+      <<: *modelsure-env
+      MODELSURE_MODE: worker
+    depends_on: *after-migrate
+
+  postgres:
+    image: postgres:18.7
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: modelsure
+      POSTGRES_DB: modelsure
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "modelsure", "-d", "modelsure"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  objectstore:
+    image: chrislusf/seaweedfs:3.97
+    restart: unless-stopped
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?Set S3_ACCESS_KEY in .env}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?Set S3_SECRET_KEY in .env}
+    # One identity with full access, written from .env so no secret lives in this file.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        printf '{"identities":[{"name":"modelsure","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' \
+          "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" > /tmp/s3.json
+        exec weed server -dir=/data -s3 -s3.port=8333 -s3.config=/tmp/s3.json
+    volumes:
+      - objectstore-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  bucket:
+    # Creates the bucket through the S3 API with ModelSure's own credentials, so a typo in the
+    # keys shows up here, before anything else starts.
+    <<: *modelsure
+    restart: "no"
+    entrypoint: ["python", "-c"]
+    command:
+      - |
+        import boto3
+        s3 = boto3.client("s3")
+        if "modelsure" not in [b["Name"] for b in s3.list_buckets().get("Buckets", [])]:
+            s3.create_bucket(Bucket="modelsure")
+        print("Bucket 'modelsure' is ready.")
+    depends_on:
+      objectstore:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  objectstore-data:

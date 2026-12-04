@@ -1,0 +1,8 @@
+packages:
+  - web
+  - app
+  - sdk/js
+onlyBuiltDependencies:
+  - esbuild
+  - sharp
+  - unrs-resolver

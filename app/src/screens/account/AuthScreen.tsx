@@ -1,0 +1,88 @@
+// /signup and /login (docs/12 §5, docs/13 §1.4): GitHub, Google, or a sign-in link to a work email. Front-end only:
+// the address is checked and remembered, no email is sent.
+import { useId, useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router';
+import { useDataSource, useSession } from '../../data/context';
+import { OnboardingShell } from '../../components/OnboardingShell';
+import { Button } from '../../components/Button';
+import { PRIVACY_HREF, SIGN_IN_METHODS, TERMS_HREF } from '../../cloud/config';
+import { toCheckEmail, toHome, toLogin, toSignup, toWelcome } from '../../lib/href';
+import { useTitle } from '../../lib/useTitle';
+import css from './account.module.css';
+
+export type AuthIntent = 'create' | 'log_in';
+export interface CheckEmailState { email: string; intent: AuthIntent }
+
+export function AuthScreen({ intent }: { intent: AuthIntent }) {
+  const create = intent === 'create';
+  useTitle(create ? 'Create your account' : 'Log in');
+  const ds = useDataSource();
+  const session = useSession();
+  const navigate = useNavigate();
+  const [email, setEmail] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const hint = useId();
+
+  if (session.data?.deployment.mode === 'self_hosted') {
+    return (
+      <OnboardingShell>
+        <h1 className={css.h1}>No accounts on this install</h1>
+        <p className={css.lede}>A self-hosted ModelSure has no sign-in. Whoever can reach it opens Home.</p>
+        <p className={css.actions}><Button variant="primary" href={toHome()}>Open Home</Button></p>
+      </OnboardingShell>
+    );
+  }
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await ds.requestSignIn({ email, intent });
+      const state: CheckEmailState = { email: email.trim(), intent };
+      navigate(toCheckEmail(), { state });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Stub: GitHub and Google sign in at once in this build.
+  const oauth = () => navigate(create ? toWelcome('org') : toHome());
+
+  return (
+    <OnboardingShell stub="sign-in">
+      <h1 className={css.h1}>{create ? 'Create your ModelSure account' : 'Log in to ModelSure'}</h1>
+      {create && <p className={css.lede}>Connect your traffic in a couple of minutes and see, per workload, whether you are on the right model.</p>}
+      {(SIGN_IN_METHODS.github || SIGN_IN_METHODS.google) && (
+        <div className={css.oauth}>
+          {SIGN_IN_METHODS.github && <Button variant="primary" size={40} onClick={oauth}>Continue with GitHub</Button>}
+          {SIGN_IN_METHODS.google && <Button size={40} onClick={oauth}>Continue with Google</Button>}
+        </div>
+      )}
+      <form className={css.emailForm} onSubmit={submit} noValidate>
+        <span className={css.or}>or use your work email</span>
+        <label className="field">
+          <span className="field-label">Work email</span>
+          <input
+            className="input" type="email" name="email" autoComplete="email" inputMode="email" placeholder="dev@company.com"
+            value={email} onChange={(e) => setEmail(e.target.value)} aria-invalid={!!error} aria-describedby={error ? hint : undefined}
+          />
+          {error && <span className="field-hint" id={hint} role="alert">{error}</span>}
+        </label>
+        <Button variant={SIGN_IN_METHODS.github ? 'secondary' : 'primary'} type="submit" size={40} disabled={busy}>Email me a sign-in link</Button>
+      </form>
+      <p className={css.switch}>
+        {create ? <>Already have an account? <Link to={toLogin()}>Log in</Link></> : <>New to ModelSure? <Link to={toSignup()}>Create an account</Link></>}
+      </p>
+      {create && (
+        <p className={css.legal}>
+          By continuing you agree to the <a href={TERMS_HREF} target="_blank" rel="noreferrer">Terms</a> and
+          the <a href={PRIVACY_HREF} target="_blank" rel="noreferrer">Privacy policy</a>.
+        </p>
+      )}
+    </OnboardingShell>
+  );
+}

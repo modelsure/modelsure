@@ -1,0 +1,60 @@
+# On-premise and air-gapped: images from your own registry, Postgres in the cluster or your own,
+# an S3-compatible object store (Ceph, MinIO, SeaweedFS ...), no calls to the internet.
+#
+# Before installing (once), in the release namespace:
+#   - push the image to your registry (see deploy/README.md, "Air-gapped")
+#   - a Postgres and an S3-compatible store. To try this out, deploy/helm/examples/ has small
+#     ones (postgres.yaml, objectstore.yaml) that match the names used below.
+#   - Secrets for the database URL and the object store keys:
+#       kubectl create secret generic modelsure-db \
+#         --from-literal=database-url='postgresql://modelsure:PASSWORD@modelsure-postgres:5432/modelsure'
+#       kubectl create secret generic modelsure-s3 \
+#         --from-literal=aws-access-key-id=KEY --from-literal=aws-secret-access-key=SECRET
+mode: split
+
+image:
+  registry: registry.internal.example.com
+  repository: modelsure/modelsure
+  # Pin the exact image you mirrored.
+  # digest: sha256:...
+# imagePullSecrets: [{name: regcred}]
+
+# Never fetch the model feed: use the copy bundled in the image.
+feed: "off"
+
+database:
+  type: postgres
+  existingSecret: modelsure-db
+
+blobStore:
+  url: s3://modelsure/blobs
+  s3:
+    endpoint: http://modelsure-objectstore:8333
+    region: us-east-1
+    existingSecret: modelsure-s3
+
+# Without an object store, a ReadWriteMany claim works as the blob folder instead:
+# blobStore:
+#   url: ""
+#   persistence: {existingClaim: modelsure-blobs}
+
+api:
+  replicas: 2
+ingest:
+  replicas: 2
+worker:
+  replicas: 1
+
+# Allow only DNS, the database and the object store. Add your model endpoints (an in-house
+# LiteLLM proxy or vLLM server) to compare models.
+networkPolicy:
+  enabled: true
+  egress:
+    restrict: true
+    to:
+      - to:
+          - podSelector: {matchLabels: {app.kubernetes.io/name: modelsure-postgres}}
+        ports: [{port: 5432, protocol: TCP}]
+      - to:
+          - podSelector: {matchLabels: {app.kubernetes.io/name: modelsure-objectstore}}
+        ports: [{port: 8333, protocol: TCP}]

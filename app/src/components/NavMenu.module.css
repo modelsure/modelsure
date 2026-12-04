@@ -1,0 +1,35 @@
+/* Org switcher and account menu (docs/12 §6.1). Quiet: ink text, hairline popover, the one float shadow. */
+.wrap { position: relative; display: inline-flex; height: 48px; align-items: center; }
+.trigger {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--space-2);
+  border: 0; border-radius: var(--radius-2); background: transparent; color: var(--fg-muted);
+  font: inherit; font-size: var(--text-sm); cursor: pointer; max-width: 220px;
+  transition: color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out);
+}
+.trigger:hover, .trigger[aria-expanded='true'] { color: var(--fg); background: var(--bg-muted); }
+.trigger:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.triggerText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.caret { flex: none; color: var(--fg-subtle); }
+.menu {
+  position: absolute; top: 44px; right: 0; z-index: var(--z-popover); min-width: 232px; padding: var(--space-1) 0;
+  background: var(--bg); border-radius: var(--radius-3); box-shadow: var(--shadow-float);
+}
+.start { right: auto; left: 0; }
+.group { padding: var(--space-2) var(--space-3) var(--space-1); font-size: var(--text-xs); color: var(--fg-subtle); }
+.item {
+  display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: 32px; padding: 0 var(--space-3) 0 var(--space-2);
+  border: 0; background: transparent; color: var(--fg); font: inherit; font-size: var(--text-sm); text-align: left; cursor: pointer;
+}
+.item:hover, .item:focus-visible { background: var(--bg-muted); outline: none; }
+.sep { border-top: 1px solid var(--border); margin-top: var(--space-1); padding-top: var(--space-1); }
+.item.sep { padding-top: 0; }
+.check { width: 12px; flex: none; color: var(--accent); font-size: var(--text-xs); }
+.itemLabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meta { font-size: var(--text-xs); color: var(--fg-subtle); }
+.form { display: grid; gap: var(--space-3); min-width: min(360px, 80vw); }
+
+@media (max-width: 720px) {
+  .trigger { max-width: 132px; }
+  .menu { position: fixed; top: 48px; right: var(--space-2); left: auto; }
+  .start { left: var(--space-2); right: auto; }
+}

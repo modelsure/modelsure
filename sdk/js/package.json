@@ -1,0 +1,79 @@
+{
+  "name": "modelsure",
+  "version": "0.1.0-alpha.1",
+  "description": "Send a copy of your app's LLM calls to ModelSure, so it can tell you whether another model would do the job as well.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json"
+  },
+  "peerDependencies": {
+    "@anthropic-ai/sdk": ">=0.30.0",
+    "openai": ">=4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@anthropic-ai/sdk": {
+      "optional": true
+    },
+    "openai": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@ai-sdk/otel": "^1.0.190",
+    "@anthropic-ai/sdk": "^1.17.0",
+    "@opentelemetry/api": "~1.9.1",
+    "@opentelemetry/sdk-trace-base": "^2.12.0",
+    "@types/node": "^24.0.0",
+    "ai": "^7.1.0",
+    "openai": "^7.69.0",
+    "tsup": "^8.5.1",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.7"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "llm",
+    "openai",
+    "anthropic",
+    "opentelemetry",
+    "evaluation",
+    "model-migration"
+  ],
+  "homepage": "https://modelsure.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/modelsure/modelsure.git",
+    "directory": "sdk/js"
+  },
+  "bugs": {
+    "url": "https://github.com/modelsure/modelsure/issues"
+  }
+}

@@ -1,0 +1,17 @@
+/* Sign-up, log-in, check-email: one column, one primary, nothing else. */
+.h1 { font-size: var(--text-xl); line-height: var(--leading-xl); letter-spacing: var(--tracking-xl); font-weight: var(--weight-semibold); margin: 0; }
+.lede { margin: var(--space-3) 0 0; font-size: var(--text-md); line-height: var(--leading-md); color: var(--fg-muted); max-width: 520px; }
+.email { color: var(--fg); font-weight: var(--weight-medium); word-break: break-all; }
+.form { display: grid; gap: var(--space-4); margin-top: var(--space-8); max-width: 400px; }
+.form :global(.input) { height: 40px; font-size: var(--text-base); }
+.alt { display: grid; gap: var(--space-2); max-width: 400px; margin-top: var(--space-4); }
+.or { font-size: var(--text-xs); color: var(--fg-subtle); text-align: center; margin-bottom: var(--space-1); }
+.switch { margin-top: var(--space-6); font-size: var(--text-sm); color: var(--fg-muted); }
+.legal { margin-top: var(--space-2); font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-subtle); }
+.actions { margin-top: var(--space-6); }
+.resend { margin-top: var(--space-4); font-size: var(--text-sm); color: var(--fg-muted); }
+.linkButton { border: 0; padding: 0; background: none; font: inherit; color: var(--accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); cursor: pointer; }
+.linkButton:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--radius-1); }
+.oauth { display: grid; gap: var(--space-2); max-width: 400px; margin-top: var(--space-8); }
+.emailForm { display: grid; gap: var(--space-3); max-width: 400px; margin-top: var(--space-6); }
+.emailForm :global(.input) { height: 40px; font-size: var(--text-base); }

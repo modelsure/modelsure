@@ -1,0 +1,39 @@
+# Azure Kubernetes Service: Azure Database for PostgreSQL (flexible server) and Azure Files.
+#
+# ModelSure stores blobs in S3, Cloud Storage or a folder. On Azure, use a ReadWriteMany Azure
+# Files claim as the folder (below), or an S3-compatible gateway in front of Blob Storage.
+#
+#   kubectl create secret generic modelsure-db \
+#     --from-literal=database-url='postgresql://modelsure:PASSWORD@NAME.postgres.database.azure.com:5432/modelsure?sslmode=require'
+#   kubectl apply -f - <<'YAML'
+#   apiVersion: v1
+#   kind: PersistentVolumeClaim
+#   metadata: {name: modelsure-blobs}
+#   spec:
+#     accessModes: [ReadWriteMany]
+#     storageClassName: azurefile-csi
+#     resources: {requests: {storage: 100Gi}}
+#   YAML
+mode: split
+
+database:
+  type: postgres
+  existingSecret: modelsure-db
+
+blobStore:
+  persistence:
+    existingClaim: modelsure-blobs
+
+# Workload identity, for example for External Secrets reading Key Vault.
+# serviceAccount:
+#   annotations: {azure.workload.identity/client-id: CLIENT_ID}
+# podLabels: {azure.workload.identity/use: "true"}
+
+ingress:
+  enabled: true
+  className: webapprouting.kubernetes.azure.com
+  hosts:
+    - modelsure.example.com
+  tls:
+    - secretName: modelsure-tls
+      hosts: [modelsure.example.com]

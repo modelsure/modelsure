@@ -1,0 +1,24 @@
+{{- if and (eq .Values.mode "all") .Values.persistence.enabled (not .Values.persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "modelsure.fullname" . }}-data
+  labels:
+    {{- include "modelsure.labels" . | nindent 4 }}
+  annotations:
+    # Kept when the release is uninstalled, so data is never lost by accident. Delete the claim
+    # yourself once you are sure.
+    helm.sh/resource-policy: keep
+    {{- with .Values.persistence.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  accessModes:
+    {{- toYaml .Values.persistence.accessModes | nindent 4 }}
+  {{- with .Values.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size }}
+{{- end }}

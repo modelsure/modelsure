@@ -1,0 +1,49 @@
+/* Review: queue, rubrics, agreement, curation. */
+.review-page .tbl td { vertical-align: top; }
+.review-notice { margin-top: var(--space-3); }
+.review-foot { margin-top: var(--space-6); }
+.cells-actions { display: flex; align-items: center; gap: var(--space-3); }
+.queue-tbl td.mono, .queue-tbl td .mono { white-space: nowrap; }
+
+.assign-form { display: grid; gap: var(--space-4); }
+.assign-form .select { width: 100%; max-width: 480px; }
+.assign-row { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-6); }
+.assign-n { width: 96px; }
+
+/* Bench picker shared by Agreement and Curation. */
+.bench-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); margin-top: var(--space-5); }
+
+/* Rubrics: workload list on the left, the rubric on the right. */
+.rubrics-grid { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--space-8); margin-top: var(--space-5); align-items: start; }
+.wl-list { list-style: none; border-top: 1px solid var(--border); }
+.wl-list a { display: flex; justify-content: space-between; gap: var(--space-2); padding: 6px var(--space-2); border-bottom: 1px solid var(--border); font-size: var(--text-sm); color: var(--fg); text-decoration: none; }
+.wl-list a:hover { background: var(--bg-subtle); }
+.wl-list a[aria-current='page'] { background: var(--accent-subtle); box-shadow: inset 2px 0 0 var(--accent); font-weight: var(--weight-medium); }
+.wl-list .subtle { font-size: var(--text-xs); white-space: nowrap; }
+.rubric-form { display: grid; gap: var(--space-4); max-width: 760px; }
+.rubric-form .textarea { width: 100%; min-height: 112px; }
+.crit-list { list-style: none; display: grid; gap: var(--space-2); }
+.crit-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) 220px auto; gap: var(--space-2); align-items: center; }
+.crit-row .input, .crit-row .select { width: 100%; min-width: 0; }
+.crit-row .kbd { height: 18px; min-width: 18px; }
+.share-input { width: 80px; }
+.rubric-meta { font-size: var(--text-xs); color: var(--fg-subtle); }
+.rubric-read { display: grid; gap: var(--space-3); max-width: 760px; }
+
+/* Agreement: the figure first, then what it rests on. */
+.agree-figure { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-8); margin-top: var(--space-5); padding: var(--space-4) 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.agree-figure > div { display: grid; gap: 2px; }
+.agree-figure dt { font-size: var(--text-xs); color: var(--fg-subtle); }
+.agree-figure dd { margin: 0; font-size: var(--text-base); }
+.agree-figure .proportion { font-size: var(--text-base); }
+.dis-crit { list-style: none; display: grid; gap: 2px; font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-muted); max-width: 360px; }
+
+.cur-line { margin-top: var(--space-3); font-size: var(--text-sm); line-height: var(--leading-sm); color: var(--fg-muted); max-width: var(--prose-max); }
+.cur-add { display: grid; gap: var(--space-3); max-width: 640px; }
+.cur-add .select { max-width: 360px; }
+
+@media (max-width: 900px) {
+  .rubrics-grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-5); }
+  .crit-row { grid-template-columns: 24px minmax(0, 1fr) auto; }
+  .crit-row .select { grid-column: 2 / 3; }
+}

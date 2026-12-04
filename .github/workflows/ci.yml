@@ -1,0 +1,147 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      node: ${{ steps.filter.outputs.node }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            python:
+              - 'engine/**'
+              - '.github/workflows/ci.yml'
+            node:
+              - 'app/**'
+              - 'sdk/js/**'
+              - 'sdk/test-vectors/**'
+              - 'fixtures/**'
+              - 'scripts/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig.base.json'
+              - 'eslint.config.mjs'
+              - '.github/workflows/ci.yml'
+
+  python:
+    name: Engine (Python ${{ matrix.python }})
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: engine/uv.lock
+      - name: Install
+        run: uv sync --all-extras --python ${{ matrix.python }}
+      - name: Lint
+        run: uv run ruff check .
+      - name: Format
+        run: uv run ruff format --check .
+      - name: Types
+        run: uv run mypy
+      - name: Tests
+        run: uv run pytest
+
+  python-postgres:
+    name: Engine on Postgres
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: modelsure
+          POSTGRES_PASSWORD: modelsure
+          POSTGRES_DB: modelsure
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U modelsure" --health-interval 5s --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: engine
+    env:
+      MODELSURE_TEST_DATABASE_URL: postgresql://modelsure:modelsure@localhost:5432/modelsure
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: engine/uv.lock
+      - run: uv sync --all-extras
+      - name: Tests against Postgres
+        run: uv run pytest --ignore=tests/sdk --ignore=tests/feed --ignore=tests/audit
+
+  node:
+    name: App and JavaScript SDK
+    needs: changes
+    if: needs.changes.outputs.node == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Lint
+        run: pnpm lint
+      - name: Types
+        run: pnpm typecheck
+      - name: Tests
+        run: pnpm test
+      - name: Build
+        run: pnpm build
+
+  deploy:
+    name: Dockerfile, compose and Helm chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+      - name: Compose files
+        working-directory: deploy/compose
+        run: |
+          cp .env.example .env
+          sed -i 's/^MODELSURE_ADMIN_TOKEN=.*/MODELSURE_ADMIN_TOKEN=ci/; s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci/; s/^S3_SECRET_KEY=.*/S3_SECRET_KEY=ci/' .env
+          docker compose -f compose.yaml config --quiet
+          docker compose -f compose.postgres.yaml config --quiet
+      - uses: azure/setup-helm@v4
+      - name: Helm chart
+        run: |
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          make chart-lint KUBECONFORM=./kubeconform

@@ -1,0 +1,124 @@
+{{- /* One Deployment per component: `all`, or `api`, `ingest` and `worker`. */ -}}
+{{- range $component := splitList " " (include "modelsure.components" .) }}
+{{- $values := index $.Values $component }}
+{{- $port := ternary $.Values.service.ingestPort $.Values.service.port (eq $component "ingest") }}
+{{- $serves := ne $component "worker" }}
+{{- $autoscaled := and (hasKey $values "autoscaling") $values.autoscaling.enabled }}
+{{- $ctx := dict "root" $ "component" $component }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "modelsure.fullname" $ }}-{{ $component }}
+  labels:
+    {{- include "modelsure.componentLabels" $ctx | nindent 4 }}
+spec:
+  {{- if eq $component "all" }}
+  # One pod owns the data volume and the SQLite file: stop the old pod before starting the new.
+  replicas: 1
+  strategy:
+    type: Recreate
+  {{- else if not $autoscaled }}
+  replicas: {{ $values.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "modelsure.componentSelector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "modelsure.componentSelector" $ctx | nindent 8 }}
+        {{- with $.Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum }}
+        {{- with $.Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "modelsure.serviceAccountName" $ }}
+      automountServiceAccountToken: {{ $.Values.serviceAccount.automountServiceAccountToken }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ $.Values.terminationGracePeriodSeconds }}
+      {{- with $.Values.extraInitContainers }}
+      initContainers:
+        {{- tpl (toYaml .) $ | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: modelsure
+          image: {{ include "modelsure.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args: ["serve"]
+          env:
+            - name: MODELSURE_MODE
+              value: {{ $component }}
+            {{- include "modelsure.env" $ | nindent 12 }}
+          envFrom:
+            {{- include "modelsure.envFrom" $ | nindent 12 }}
+          {{- if $serves }}
+          ports:
+            - name: http
+              containerPort: {{ $port }}
+              protocol: TCP
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            # Generous: /healthz also checks the database, and a short database outage should
+            # take pods out of the load balancer (readiness), not restart them.
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          {{- end }}
+          resources:
+            {{- toYaml $values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml $.Values.securityContext | nindent 12 }}
+          volumeMounts:
+            {{- include "modelsure.volumeMounts" $ | nindent 12 }}
+        {{- with $.Values.extraContainers }}
+        {{- tpl (toYaml .) $ | nindent 8 }}
+        {{- end }}
+      volumes:
+        {{- include "modelsure.volumes" $ | nindent 8 }}
+      {{- with $.Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if and $.Values.topologySpread.enabled (ne $component "all") }}
+      topologySpreadConstraints:
+        {{- range $key := list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
+        - maxSkew: 1
+          topologyKey: {{ $key }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "modelsure.componentSelector" $ctx | nindent 14 }}
+        {{- end }}
+      {{- end }}
+{{- end }}

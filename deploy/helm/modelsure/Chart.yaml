@@ -1,0 +1,25 @@
+apiVersion: v2
+name: modelsure
+description: Find out whether a cheaper or newer model is safe to switch to, tested on your own LLM traffic.
+type: application
+# The chart version follows SemVer; appVersion is the ModelSure release it installs by default.
+version: 0.1.0-alpha.1
+appVersion: "0.1.0a1"
+kubeVersion: ">=1.29.0-0"
+home: https://modelsure.dev
+icon: https://raw.githubusercontent.com/modelsure/modelsure/main/brand/logo/mark.svg
+sources:
+  - https://github.com/modelsure/modelsure
+keywords:
+  - llm
+  - evaluation
+  - model-migration
+  - opentelemetry
+  - litellm
+maintainers:
+  - name: ModelSure
+    email: hello@modelsure.dev
+    url: https://modelsure.dev
+annotations:
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/prerelease: "true"

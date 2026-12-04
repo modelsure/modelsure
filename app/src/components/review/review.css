@@ -1,0 +1,33 @@
+/* Review building blocks: rubric panel, criteria keys, queue row, curation. Ink only; no verdict colour. */
+
+.rubric-panel { border-bottom: 1px solid var(--border); }
+.rubric-guidance { font-size: var(--text-sm); line-height: var(--leading-sm); max-width: var(--prose-max); margin-bottom: var(--space-3); white-space: pre-line; }
+.rubric-criteria, .rubric-rules { list-style: none; display: grid; gap: var(--space-1); font-size: var(--text-sm); line-height: var(--leading-sm); margin-bottom: var(--space-2); max-width: 880px; }
+.rubric-criteria li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: var(--space-2); align-items: baseline; }
+.rubric-criteria .kbd { height: 18px; min-width: 18px; }
+.kbd-gap { display: inline-block; width: 18px; }
+.rubric-none { margin-top: var(--space-2); }
+
+.criteria-keys { display: grid; gap: var(--space-1); padding: var(--space-2) 0; }
+.criteria-lead { font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-muted); }
+.criteria-keys ul { list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
+.criteria-key {
+  display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--control-h-sm); padding: 0 var(--space-2);
+  border: 1px solid var(--border); border-radius: var(--radius-2); background: var(--bg); cursor: pointer;
+  font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-muted); text-align: left;
+}
+.criteria-key:hover { background: var(--bg-subtle); color: var(--fg); }
+.criteria-key[aria-pressed='true'] { color: var(--fg); border-color: var(--border-control); }
+.criteria-key .kbd { height: 18px; min-width: 18px; }
+.criteria-box { flex: none; width: 10px; height: 10px; border: 1.5px solid var(--fg-subtle); border-radius: 1px; }
+.criteria-box.is-on { background: var(--fg); border-color: var(--fg); }
+
+.asg-progress { min-width: 160px; }
+.asg-progress .progress { max-width: 220px; }
+
+.curation-tbl .cur-note { min-width: 260px; max-width: 560px; }
+.curation-tbl .cur-action { font-weight: var(--weight-medium); }
+
+.curate-form { display: grid; gap: var(--space-2); max-width: 640px; }
+.curate-actions { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); align-items: center; font-size: var(--text-sm); }
+.curate-actions legend { margin-bottom: var(--space-1); width: 100%; }

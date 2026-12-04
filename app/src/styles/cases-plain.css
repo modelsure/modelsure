@@ -1,0 +1,5 @@
+/* Cases: plain-language pass (docs/12 §4). */
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-subtle); }
+.crumbs a { color: var(--brand-text); }
+.crumbs .mono { color: var(--fg-muted); overflow-wrap: anywhere; }
+.cell-sum .show-numbers .cell-sum-figure { margin-top: 0; }

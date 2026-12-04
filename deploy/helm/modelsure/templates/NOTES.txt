@@ -1,0 +1,34 @@
+{{- $fullname := include "modelsure.fullname" . }}
+{{- $split := eq .Values.mode "split" }}
+{{- $app := printf "%s-%s" $fullname (ternary "api" "all" $split) }}
+{{- $ns := .Release.Namespace }}
+ModelSure {{ .Chart.AppVersion }} is installed as "{{ .Release.Name }}" in namespace "{{ $ns }}" ({{ ternary "split: api, ingest and worker" "one pod" $split }}).
+
+1. Wait until it is ready:
+
+     kubectl -n {{ $ns }} rollout status deployment/{{ $app }}
+
+2. Get the admin token that opens the app:
+
+     kubectl -n {{ $ns }} get secret {{ include "modelsure.adminTokenSecret" . }} -o jsonpath='{.data.{{ .Values.adminToken.existingSecretKey }}}' | base64 -d; echo
+
+3. Open the app{{ if or .Values.ingress.enabled .Values.httpRoute.enabled }} at https://{{ first (concat .Values.ingress.hosts .Values.httpRoute.hostnames | default (list "<your host>")) }}/?token=<admin token>{{ else }} from your machine:
+
+     kubectl -n {{ $ns }} port-forward service/{{ $app }} 4000:{{ .Values.service.port }}
+
+   then visit http://localhost:4000/?token=<admin token>{{ end }}
+
+4. Create a key for each service that sends traffic:
+
+     kubectl -n {{ $ns }} exec deployment/{{ $app }} -- modelsure keys create --name my-service
+
+   and point the SDK at it with MODELSURE_API_KEY=<key> and MODELSURE_ENDPOINT=
+   {{- if or .Values.ingress.enabled .Values.httpRoute.enabled }}https://<your host>{{ else }}http://{{ $fullname }}-{{ ternary "ingest" "all" $split }}.{{ $ns }}.svc:{{ ternary .Values.service.ingestPort .Values.service.port $split }} (inside the cluster){{ end }}
+{{- if and (eq .Values.mode "all") (not .Values.persistence.enabled) }}
+
+WARNING: persistence is off, so the SQLite database is lost whenever the pod restarts.
+{{- end }}
+{{- if eq .Values.feed "off" }}
+
+The model feed is off: ModelSure uses the copy bundled with this version and makes no calls out.
+{{- end }}

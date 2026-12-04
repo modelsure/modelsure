@@ -1,0 +1,79 @@
+# Google Kubernetes Engine: Cloud SQL for Postgres, Cloud Storage, Workload Identity, and a
+# Google-managed certificate on the GKE Ingress. Replace every PROJECT, REGION and example.com.
+#
+# Before installing (once):
+#   - a Cloud SQL Postgres instance with private IP, a `modelsure` database and user
+#   - a bucket gs://PROJECT-modelsure
+#   - a Google service account modelsure@PROJECT.iam.gserviceaccount.com with
+#     roles/storage.objectUser on the bucket, bound to this chart's Kubernetes service account
+#     with roles/iam.workloadIdentityUser
+#   - a Secret with the database URL:
+#       kubectl create secret generic modelsure-db \
+#         --from-literal=database-url='postgresql://modelsure:PASSWORD@10.0.0.3:5432/modelsure?sslmode=require'
+#   - a global static IP named modelsure-ip and a DNS record for modelsure.example.com
+mode: split
+
+database:
+  type: postgres
+  existingSecret: modelsure-db
+
+blobStore:
+  url: gs://PROJECT-modelsure/blobs
+
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: modelsure@PROJECT.iam.gserviceaccount.com
+
+region: REGION
+
+api:
+  autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 6}
+ingest:
+  autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 10}
+
+service:
+  annotations:
+    # Container-native load balancing: the load balancer talks to pods directly.
+    cloud.google.com/neg: '{"ingress": true}'
+
+ingress:
+  enabled: true
+  className: gce
+  annotations:
+    kubernetes.io/ingress.global-static-ip-name: modelsure-ip
+    networking.gke.io/managed-certificates: modelsure
+    networking.gke.io/v1beta1.FrontendConfig: modelsure
+  hosts:
+    - modelsure.example.com
+
+extraObjects:
+  - apiVersion: networking.gke.io/v1
+    kind: ManagedCertificate
+    metadata:
+      name: modelsure
+    spec:
+      domains: [modelsure.example.com]
+  - apiVersion: networking.gke.io/v1beta1
+    kind: FrontendConfig
+    metadata:
+      name: modelsure
+    spec:
+      redirectToHttps: {enabled: true}
+
+# Using the GKE Gateway controller instead of Ingress: turn the Ingress off and attach a route
+# to your Gateway (for example one of class gke-l7-global-external-managed).
+# ingress: {enabled: false}
+# httpRoute:
+#   enabled: true
+#   parentRefs: [{name: external-https, namespace: gateway-infra}]
+#   hostnames: [modelsure.example.com]
+
+# Connecting through the Cloud SQL Auth Proxy instead of private IP: run it as a native sidecar
+# and use postgresql://modelsure:PASSWORD@127.0.0.1:5432/modelsure as the database URL.
+# extraInitContainers:
+#   - name: cloud-sql-proxy
+#     image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.18.2
+#     restartPolicy: Always
+#     args: ["--private-ip", "--structured-logs", "--port=5432", "PROJECT:REGION:INSTANCE"]
+#     securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+#     resources: {requests: {cpu: 50m, memory: 64Mi}}

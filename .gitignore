@@ -1,0 +1,47 @@
+# Operating system and editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Local tooling and secrets
+.claude/
+.backup/
+.env
+.env.*
+!.env.example
+*.log
+
+# Node
+node_modules/
+dist/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+.pnpm-store/
+.turbo/
+.vite/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# ModelSure local data (databases, blobs)
+.modelsure/
+*.db
+*.db-shm
+*.db-wal
+
+# The web app copied into the Python package by scripts/build-app.mjs
+engine/src/modelsure/api/static/

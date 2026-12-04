@@ -1,0 +1,20 @@
+{{- if eq .Values.mode "split" }}
+{{- range $component := list "api" "ingest" "worker" }}
+{{- $values := index $.Values $component }}
+{{- if $values.pdb.enabled }}
+{{- $ctx := dict "root" $ "component" $component }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "modelsure.fullname" $ }}-{{ $component }}
+  labels:
+    {{- include "modelsure.componentLabels" $ctx | nindent 4 }}
+spec:
+  maxUnavailable: {{ $values.pdb.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "modelsure.componentSelector" $ctx | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- end }}

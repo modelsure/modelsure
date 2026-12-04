@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <!-- --bg from brand/tokens.css v1.2 (light, dark). -->
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f080f" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" type="image/svg+xml" href="../brand/logo/favicon.svg" />
+    <title>ModelSure</title>
+    <script>
+      // Apply the saved theme before first paint (no flash). Same key as src/lib/theme.ts.
+      try {
+        var t = localStorage.getItem('ms-theme');
+        if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

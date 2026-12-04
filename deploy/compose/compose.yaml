@@ -1,0 +1,42 @@
+# ModelSure on one machine: the app, API, ingest and a worker in one container, with SQLite and
+# a named volume. The quickest way to run it for a team.
+#
+#   cp .env.example .env            # then set MODELSURE_ADMIN_TOKEN in .env
+#   docker compose up -d --build    # --build makes the image from this clone
+#
+# Open http://localhost:4000/?token=<your admin token> once to sign in. Send traffic to
+# http://<this machine>:4000/ingest/v1 with a key from:
+#
+#   docker compose exec modelsure modelsure keys create --name my-service
+
+name: modelsure
+
+services:
+  modelsure:
+    image: ${MODELSURE_IMAGE:-ghcr.io/modelsure/modelsure:latest}
+    build:
+      context: ../..
+    restart: unless-stopped
+    # Every line of .env reaches the container, so any setting from engine/README.md
+    # (MODELSURE_INGEST__RETENTION_DAYS, OPENAI_API_KEY, ...) can be set there.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      MODELSURE_MODE: all
+      MODELSURE_ADMIN_TOKEN: ${MODELSURE_ADMIN_TOKEN:?Set MODELSURE_ADMIN_TOKEN in .env first (see .env.example)}
+    ports:
+      - ${MODELSURE_BIND:-127.0.0.1}:${MODELSURE_PORT:-4000}:4000
+    volumes:
+      - modelsure-data:/data
+    # The image needs nothing more than this: no root, no capabilities, no writes outside /data.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 40s
+
+volumes:
+  modelsure-data:

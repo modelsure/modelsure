@@ -1,0 +1,220 @@
+# Release: on a version tag (v0.1.0a1, v0.2.0, ...) build and publish everything a release ships.
+#
+#   image   ghcr.io/<owner>/modelsure:<version>, amd64 + arm64, with SBOM and provenance
+#           attestations, signed keylessly with cosign
+#   chart   oci://ghcr.io/<owner>/charts/modelsure:<chart version>
+#   python  modelsure on PyPI (wheel and sdist, web app inside), by trusted publishing
+#   npm     modelsure on npm (sdk/js), with provenance
+#
+# Every publish step is off until its repository variable is set to "true" (Settings, Secrets and
+# variables, Actions, Variables): PUBLISH_IMAGE, PUBLISH_CHART, PUBLISH_PYPI, PUBLISH_NPM. With
+# them off, the workflow still builds and checks everything, so a tag is a full dry run.
+# See deploy/README.md, "Releasing", for the one-time setup each switch needs.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Read the version
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.v.outputs.python }}
+      semver: ${{ steps.v.outputs.semver }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      created: ${{ steps.v.outputs.created }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Check the tag matches the package version
+        run: |
+          python=$(sed -n 's/^version = "\(.*\)"/\1/p' engine/pyproject.toml)
+          # PEP 440 to SemVer for the chart and npm: 0.1.0a1 -> 0.1.0-alpha.1, 1.2.0rc2 -> 1.2.0-rc.2
+          semver=$(echo "$python" | sed -E 's/a([0-9]+)$/-alpha.\1/; s/b([0-9]+)$/-beta.\1/; s/rc([0-9]+)$/-rc.\1/')
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$python" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match engine/pyproject.toml version $python."
+            exit 1
+          fi
+          {
+            echo "python=$python"
+            echo "semver=$semver"
+            echo "prerelease=$([[ "$semver" == *-* ]] && echo true || echo false)"
+            echo "created=$(git log -1 --format=%cI)"
+          } >> "$GITHUB_OUTPUT"
+
+  python:
+    name: Python package
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: astral-sh/setup-uv@v6
+      - run: pnpm install --frozen-lockfile
+      - name: Build the web app into the package
+        run: node scripts/build-app.mjs
+      - name: Build wheel and sdist
+        working-directory: engine
+        run: uv build
+      - name: Check the web app is inside the wheel
+        working-directory: engine
+        run: unzip -l dist/*.whl | grep -q 'modelsure/api/static/index.html'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: engine/dist/
+          if-no-files-found: error
+
+  pypi:
+    name: Publish to PyPI
+    needs: python
+    if: github.ref_type == 'tag' && vars.PUBLISH_PYPI == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/modelsure/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  image:
+    name: Container image
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/modelsure
+      PUSH: ${{ github.ref_type == 'tag' && vars.PUBLISH_IMAGE == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=${{ needs.version.outputs.python }}
+            type=raw,value=latest,enable=${{ needs.version.outputs.prerelease == 'false' }}
+      - uses: docker/login-action@v3
+        if: env.PUSH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.version.outputs.python }}
+            REVISION=${{ github.sha }}
+            CREATED=${{ needs.version.outputs.created }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: sigstore/cosign-installer@v3
+        if: env.PUSH == 'true'
+      - name: Sign the image (keyless)
+        if: env.PUSH == 'true'
+        run: cosign sign --yes "${IMAGE}@${{ steps.build.outputs.digest }}"
+      - uses: actions/attest-build-provenance@v2
+        if: env.PUSH == 'true'
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  chart:
+    name: Helm chart
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PUSH: ${{ github.ref_type == 'tag' && vars.PUBLISH_CHART == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Lint and validate every example
+        run: |
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          make chart-lint KUBECONFORM=./kubeconform
+      - name: Package with the release's version
+        run: |
+          helm package deploy/helm/modelsure -d dist \
+            --version "${{ needs.version.outputs.semver }}" --app-version "${{ needs.version.outputs.python }}"
+      - name: Push to GHCR as an OCI artefact
+        if: env.PUSH == 'true'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push dist/modelsure-*.tgz "oci://ghcr.io/${{ github.repository_owner }}/charts"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helm-chart
+          path: dist/*.tgz
+
+  npm:
+    name: JavaScript SDK
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile
+      - name: Test and build
+        working-directory: sdk/js
+        run: pnpm test && pnpm build
+      - name: Publish with provenance
+        if: github.ref_type == 'tag' && vars.PUBLISH_NPM == 'true'
+        working-directory: sdk/js
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "modelsure@$version" version >/dev/null 2>&1; then
+            echo "modelsure@$version is already on npm; nothing to publish."
+            exit 0
+          fi
+          tag=$([[ "$version" == *-* ]] && echo next || echo latest)
+          npm publish --provenance --access public --tag "$tag"
+        env:
+          # Empty when npm trusted publishing is set up for this workflow (the preferred way).
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

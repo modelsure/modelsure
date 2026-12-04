@@ -1,0 +1,33 @@
+# Only what the image build reads goes into the build context: the app, its fixtures and brand,
+# the engine, and the workspace manifests. Everything else stays on your machine.
+*
+!LICENSE
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!app/
+!fixtures/
+!brand/
+!scripts/
+!sdk/js/package.json
+!engine/
+!deploy/docker/
+
+# Never send local builds, dependencies or data, even from inside the folders above.
+**/node_modules
+**/dist
+**/.venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+**/.modelsure
+**/*.db
+**/*.db-*
+**/.env
+**/.env.*
+**/.DS_Store
+engine/src/modelsure/api/static
+engine/tests

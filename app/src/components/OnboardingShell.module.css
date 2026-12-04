@@ -1,0 +1,23 @@
+/* Onboarding frame: one calm column on the page ground, no nav. */
+.shell { min-height: 100dvh; display: flex; flex-direction: column; background: var(--bg); }
+.head {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-4);
+  height: 48px; padding: 0 var(--space-5); border-bottom: 1px solid var(--border);
+}
+.brand { display: inline-flex; align-items: center; color: var(--fg); height: 48px; }
+.brand svg { height: 12px; width: auto; }
+.brand:hover { text-decoration: none; }
+.brand:focus-visible { box-shadow: var(--focus-ring); border-radius: var(--radius-1); outline: none; }
+.step { font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-subtle); margin: 0; }
+.main { flex: 1; min-width: 0; }
+.main:focus { outline: none; }
+.column { width: 100%; max-width: 640px; margin: 0 auto; padding: var(--space-12) var(--space-5) var(--space-16); }
+.stub { margin-top: var(--space-8); font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--fg-subtle); }
+.inApp { max-width: 720px; padding: var(--space-6) var(--space-5) var(--space-12); }
+.inApp > .step { margin-bottom: var(--space-2); }
+
+@media (max-width: 720px) {
+  .head { padding: 0 var(--space-4); }
+  .column { padding: var(--space-8) var(--space-4) var(--space-12); }
+  .inApp { padding: var(--space-4) var(--space-4) var(--space-10); }
+}

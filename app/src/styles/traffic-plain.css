@@ -1,0 +1,5 @@
+/* Traffic and Settings, plain-language pass (docs/12 §4). */
+.status-matches { color: var(--fg-subtle); }
+.display-choices { display: grid; gap: var(--space-2); margin-top: var(--space-2); }
+.display-choice { display: flex; align-items: baseline; gap: var(--space-2); cursor: pointer; font-size: var(--text-sm); line-height: var(--leading-sm); }
+.display-choice .note { margin-left: var(--space-1); }

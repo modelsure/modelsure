@@ -1,0 +1,43 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- range $component := splitList " " (include "modelsure.components" .) }}
+{{- $ctx := dict "root" $ "component" $component }}
+{{- $from := ternary $.Values.networkPolicy.ingestFrom $.Values.networkPolicy.apiFrom (eq $component "ingest") }}
+{{- $port := ternary $.Values.service.ingestPort $.Values.service.port (eq $component "ingest") }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "modelsure.fullname" $ }}-{{ $component }}
+  labels:
+    {{- include "modelsure.componentLabels" $ctx | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "modelsure.componentSelector" $ctx | nindent 6 }}
+  policyTypes:
+    - Ingress
+    {{- if $.Values.networkPolicy.egress.restrict }}
+    - Egress
+    {{- end }}
+  ingress:
+    {{- if ne $component "worker" }}
+    - ports:
+        - port: {{ $port }}
+          protocol: TCP
+      {{- with $from }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
+  {{- if $.Values.networkPolicy.egress.restrict }}
+  egress:
+    # DNS, so the database and object store can be found by name.
+    - ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    {{- with $.Values.networkPolicy.egress.to }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}

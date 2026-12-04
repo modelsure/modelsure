@@ -1,0 +1,47 @@
+# Amazon EKS: RDS for Postgres, S3, IAM roles for service accounts (IRSA), and an Application
+# Load Balancer from the AWS Load Balancer Controller. Replace ACCOUNT, REGION, the certificate
+# ARN and example.com.
+#
+# Before installing (once):
+#   - an RDS Postgres instance reachable from the cluster, with a `modelsure` database and user
+#   - a bucket s3://ACCOUNT-modelsure
+#   - an IAM role `modelsure` trusted by the cluster's OIDC provider for this service account,
+#     allowed s3:GetObject, s3:PutObject, s3:DeleteObject and s3:ListBucket on the bucket
+#   - a Secret with the database URL:
+#       kubectl create secret generic modelsure-db \
+#         --from-literal=database-url='postgresql://modelsure:PASSWORD@modelsure.xxxx.REGION.rds.amazonaws.com:5432/modelsure?sslmode=require'
+#   - an ACM certificate for modelsure.example.com
+mode: split
+
+database:
+  type: postgres
+  existingSecret: modelsure-db
+
+blobStore:
+  url: s3://ACCOUNT-modelsure/blobs
+  s3:
+    region: REGION
+
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT:role/modelsure
+
+region: REGION
+
+api:
+  autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 6}
+ingest:
+  autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 10}
+
+ingress:
+  enabled: true
+  className: alb
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:REGION:ACCOUNT:certificate/CERTIFICATE_ID
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+  hosts:
+    - modelsure.example.com
