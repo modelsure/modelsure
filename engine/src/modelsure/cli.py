@@ -23,6 +23,7 @@ import click
 
 from modelsure import __version__
 from modelsure.config import ConfigError, Mode, Settings, load_settings
+from modelsure.report import plural
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -366,16 +367,15 @@ def import_(obj: Context, source: str, format_name: str, workload: str | None) -
     obj.store.audit(
         obj.org,
         "source.imported",
-        f"Imported {result.accepted} requests from {name} on the command line.",
+        f"Imported {plural(result.accepted, 'request')} from {name} on the command line.",
         actor="cli",
         refs=sorted(result.workloads),
     )
     request_discovery(obj.store, obj.org, owner=obj.owner)
     obj.drain()
     click.echo(
-        f"Imported {result.accepted:,} requests from {name} "
-        f"({result.bodies_kept:,} kept in full, {len(result.workloads)} "
-        f"workload{'' if len(result.workloads) == 1 else 's'})."
+        f"Imported {plural(result.accepted, 'request')} from {name} "
+        f"({result.bodies_kept:,} kept in full, {plural(len(result.workloads), 'workload')})."
     )
     if result.source_format and get_importer(result.source_format).beta:
         click.echo(
@@ -385,15 +385,23 @@ def import_(obj: Context, source: str, format_name: str, workload: str | None) -
     for why, count in sorted(result.skipped.items()):
         click.echo(f"Skipped {count:,}: {why}.")
     if result.secrets_masked:
-        click.echo(f"Masked {result.secrets_masked:,} secrets and personal details before saving.")
+        click.echo(
+            "Masked "
+            + plural(
+                result.secrets_masked, "secret or personal detail", "secrets and personal details"
+            )
+            + " before saving."
+        )
     if result.non_text_workloads:
         click.echo(
-            f"{len(result.non_text_workloads)} workloads make or take images, audio or video; "
+            f"{plural(len(result.non_text_workloads), 'workload')} make or take images, audio or "
+            "video; "
             "ModelSure tests text only, so they will not be tested."
         )
     if result.rejected:
         click.echo(
-            f"Could not read {len(result.rejected):,} items. First: {result.rejected[0]}", err=True
+            f"Could not read {plural(len(result.rejected), 'item')}. First: {result.rejected[0]}",
+            err=True,
         )
     untestable = nothing_kept_reason(result)
     if untestable:
@@ -456,7 +464,7 @@ def bench_build(obj: Context, workload: str, cases: int | None) -> None:
     if job.get("state") != "done":
         raise click.ClickException(job.get("error") or "The benchmark could not be built.")
     result = job["result"]
-    click.echo(f"Built {result['bench_id']} with {result['cases']} cases.")
+    click.echo(f"Built {result['bench_id']} with {plural(result['cases'], 'case')}.")
 
 
 @bench.command("list")
@@ -548,8 +556,8 @@ def run(
     )  # fmt: skip
     target = settings.endpoint_for(model_id, endpoint)
     click.echo(
-        f"Testing {contender['id']} on {bench_row['id']} ({bench_row['case_count']} cases) "
-        f"through {target.name} ({target.base_url})…"
+        f"Testing {contender['id']} on {bench_row['id']} "
+        f"({plural(bench_row['case_count'], 'case')}) through {target.name} ({target.base_url})…"
     )
     obj.drain()
     row = obj.store.get_run(obj.org, run_id) or {}
@@ -561,7 +569,7 @@ def _print_run(
 ) -> None:
     """The answer and what sits beside it: why, cost, speed, judge. Exits non-zero on failure."""
     from modelsure.costs import RunCosts
-    from modelsure.report import answer, judged_by, millis, percent, speed_change, why
+    from modelsure.report import headline, judged_by, millis, percent, speed_change, why, with_speed
 
     if row.get("state") == "held":
         click.echo(f"Held: {row.get('error') or job.get('error')}")
@@ -569,15 +577,16 @@ def _print_run(
     if row.get("state") != "done":
         reason = row.get("error") or job.get("error") or "the job stopped without saying why"
         raise click.ClickException(f"The run did not finish: {reason}")
-    result = row["result"]
+    result = with_speed(obj.settings, bench.get("workload_id"), row["result"])
     costs = RunCosts(obj.store, obj.settings, obj.catalogue, obj.org)
     delta = costs.delta_pct(row)
     checks = {c["id"]: c.get("plain_name") or c["id"] for c in bench["summary"].get("checks", [])}
     latency = result.get("latency") or {}
-    click.echo(f"\n{answer(result)}. {result['reason']}")
+    click.echo(f"\n{headline(result)}")
     reason = why(result, checks)
     if reason:
         click.echo(f"  Why:        {reason}")
+    info: Any = None
     if delta is None:
         contender = obj.store.get_contender(obj.org, row["contender_id"]) or {}
         info = obj.catalogue.lookup(
@@ -589,7 +598,10 @@ def _print_run(
         if info.priced:
             hint = "The current model has no price: add it under 'prices:' in modelsure.yaml."
         else:
-            hint = info.unpriced_hint(contender.get("endpoint"))
+            used = obj.settings.endpoint_for(
+                contender.get("model_id", ""), contender.get("endpoint")
+            )
+            hint = info.unpriced_hint(used.name, gateway=used.kind == "litellm")
         click.echo(f"  Cost:       unknown. {hint}")
     else:
         click.echo(f"  Cost:       {percent(delta)} per request")
@@ -601,8 +613,12 @@ def _print_run(
         click.echo(f"  Too slow:   {flag}")
     click.echo(f"  Judged by:  {judged_by(result)}")
     if result.get("stopped_early"):
-        click.echo(f"  Stopped after {result['n']} cases: the answer was already clear.")
-    click.echo(f"  Testing cost ${row['cost_usd']:.4f}.")
+        click.echo(f"  Stopped after {plural(result['n'], 'case')}: the answer was already clear.")
+    unpriced = delta is None and not info.priced
+    click.echo(
+        f"  Testing cost ${row['cost_usd']:.4f}"
+        + (", not counting the tested model's own calls, which have no price." if unpriced else ".")
+    )
 
 
 @main.command()
@@ -614,7 +630,7 @@ def results(obj: Context, workload: str | None, as_json: bool) -> None:
     """Show the latest answer for every model tested."""
     from modelsure.contract import run_to_contract
     from modelsure.costs import RunCosts
-    from modelsure.report import RESULT_HEADERS, RESULT_RIGHT, result_rows, table
+    from modelsure.report import RESULT_HEADERS, RESULT_RIGHT, result_rows, table, with_speed
 
     benches = {b["id"]: b for b in obj.store.list_benchmarks(obj.org, workload)}
     latest = [r for r in obj.store.latest_results(obj.org) if r["benchmark_id"] in benches]
@@ -622,7 +638,10 @@ def results(obj: Context, workload: str | None, as_json: bool) -> None:
     if as_json:
         out = []
         for row in latest:
-            data = run_to_contract(row)
+            workload_id = benches[row["benchmark_id"]]["workload_id"]
+            data = run_to_contract(
+                {**row, "result": with_speed(obj.settings, workload_id, row["result"] or {})}
+            )
             data["cost_delta_pct"] = costs.delta_pct(row)
             out.append(data)
         click.echo(json.dumps(out, indent=2))
@@ -632,7 +651,11 @@ def results(obj: Context, workload: str | None, as_json: bool) -> None:
         return
     pairs = []
     for r in sorted(latest, key=lambda r: (r["benchmark_id"], r["contender_id"])):
-        shown = {**r["result"], "contender_id": r["contender_id"]}
+        workload_id = benches[r["benchmark_id"]]["workload_id"]
+        shown = {
+            **with_speed(obj.settings, workload_id, r["result"]),
+            "contender_id": r["contender_id"],
+        }
         shown["cost_delta_pct"] = costs.delta_pct(r)
         pairs.append((benches[r["benchmark_id"]]["workload_id"], shown))
     click.echo(table(RESULT_HEADERS, result_rows(pairs), right=RESULT_RIGHT))
@@ -669,7 +692,7 @@ def export(obj: Context, config_file: Path | None, fmt: str) -> None:
     """
     from modelsure.export import moves_from_store, render
 
-    moves = moves_from_store(obj.store, obj.org)
+    moves = moves_from_store(obj.store, obj.org, obj.settings)
     if not moves.moves:
         click.echo(
             "Nothing to change: no recorded decision moves a workload."
@@ -781,6 +804,7 @@ def sign_off(obj: Context, workload: str, model_id: str, approver: str, note: st
 
     from modelsure.actions import ActionError
     from modelsure.export import Move, Moves, moves_from_store, render
+    from modelsure.report import too_slow, with_speed
 
     row = obj.store.get_workload(obj.org, workload)
     if row is None:
@@ -800,12 +824,18 @@ def sign_off(obj: Context, workload: str, model_id: str, approver: str, note: st
             f"'modelsure run {workload} --model {model_id}' first."
         )
     run = runs[-1]
-    verdict = (run.get("result") or {}).get("verdict")
+    result = with_speed(obj.settings, workload, run.get("result") or {})
+    verdict = result.get("verdict")
     if verdict != "switch":
         raise ActionError(
             f"Only a Switch answer can be signed off; {model_id} on {workload} is not one."
         )
-    current = moves_from_store(obj.store, obj.org)
+    if too_slow(result):
+        raise ActionError(
+            f"{model_id} is too slow for {workload}, so it cannot be signed off. "
+            + " ".join(result["speed_flags"])
+        )
+    current = moves_from_store(obj.store, obj.org, obj.settings)
     baseline = (
         ((obj.store.get_benchmark(obj.org, bench) or {}).get("summary") or {}).get("baseline_model")
         or row.get("baseline_model")
@@ -826,8 +856,9 @@ def sign_off(obj: Context, workload: str, model_id: str, approver: str, note: st
         contender.get("model_id", model_id),
         contender.get("endpoint"),
         bool(row.get("critical")),
+        next(iter(obj.store.workload_model_groups(obj.org).get(workload, set())), None),
     )
-    diff = render(Moves([planned], "decisions", current.users), obj.settings)
+    diff = render(Moves([planned], "decisions", current.users, current.alias_users), obj.settings)
     obj.store.record_sign_off(
         obj.org,
         {
@@ -871,7 +902,8 @@ def purge(obj: Context, workload: str, yes: bool) -> None:
     obj.store.audit(
         obj.org,
         "workload.purged",
-        f"Deleted workload {workload} and {counts['requests']} requests on the command line.",
+        f"Deleted workload {workload} and {plural(counts['requests'], 'request')} "
+        "on the command line.",
         actor="cli",
         refs=[workload],
     )
@@ -902,7 +934,7 @@ def org_purge(obj: Context, yes: bool) -> None:
     obj.store.audit(
         obj.org,
         "org.purged",
-        f"Deleted all data ({counts['requests']} requests) on the command line.",
+        f"Deleted all data ({plural(counts['requests'], 'request')}) on the command line.",
         actor="cli",
     )
     click.echo(_purged(counts))
@@ -919,8 +951,9 @@ def _confirm(yes: bool, warning: str) -> None:
 
 def _purged(counts: dict[str, Any]) -> str:
     return (
-        f"Deleted {counts['workloads']} workload(s), {counts['requests']:,} requests, "
-        f"{counts['benchmarks']} benchmark(s) and {counts['runs']} run(s)."
+        f"Deleted {plural(counts['workloads'], 'workload')}, "
+        f"{plural(counts['requests'], 'request')}, {plural(counts['benchmarks'], 'benchmark')} "
+        f"and {plural(counts['runs'], 'run')}."
     )
 
 
@@ -972,7 +1005,7 @@ def feed_import_cmd(obj: Context, file: Path, sig_file: Path | None) -> None:
     except FeedImportError as error:
         raise click.ClickException(str(error)) from None
     click.echo(
-        f"Imported the model feed from {imported.as_of} ({len(imported.models)} models). "
+        f"Imported the model feed from {imported.as_of} ({plural(len(imported.models), 'model')}). "
         "Set MODELSURE_FEED=off to stop commands trying the network."
     )
 

@@ -249,8 +249,11 @@ def otlp_batch(calls: list[Call]) -> dict[str, Any]:
     }
 
 
-def litellm_batch(calls: list[Call]) -> list[dict[str, Any]]:
-    """``POST /ingest/v1/litellm`` body: StandardLoggingPayload objects."""
+def litellm_batch(calls: list[Call], model_group: str | None = None) -> list[dict[str, Any]]:
+    """``POST /ingest/v1/litellm`` body: StandardLoggingPayload objects.
+
+    ``model_group`` is the ``model_name`` the caller asked the proxy for, when it differs.
+    """
     payloads = []
     for c in calls:
         start = c.ts.timestamp()
@@ -263,6 +266,7 @@ def litellm_batch(calls: list[Call]) -> list[dict[str, Any]]:
                 "call_type": "acompletion",
                 "status": "success",
                 "model": c.model,
+                **({"model_group": model_group} if model_group else {}),
                 "custom_llm_provider": "acme",
                 "startTime": start,
                 "completionStartTime": start + c.first_token_ms / 1000,
@@ -277,3 +281,34 @@ def litellm_batch(calls: list[Call]) -> list[dict[str, Any]]:
             }
         )
     return payloads
+
+
+def as_litellm_log(body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+    """What a LiteLLM proxy's logging callback reports for a call it forwarded: the body's
+    ``metadata.tags`` become ``request_tags``, ``user`` the end user, ``x-`` headers
+    ``requester_custom_headers`` and the body's ``metadata`` ``requester_metadata``.
+    """
+    metadata = body.get("metadata") or {}
+    start = datetime.now(UTC).timestamp()
+    return {
+        "id": f"litellm-{secrets.token_hex(6)}",
+        "call_type": "acompletion",
+        "status": "success",
+        "model": body["model"],
+        "model_group": body["model"],
+        "custom_llm_provider": "openai",
+        "startTime": start,
+        "endTime": start + 0.4,
+        "prompt_tokens": 10,
+        "completion_tokens": 5,
+        "messages": body["messages"],
+        "model_parameters": {k: v for k, v in body.items() if k in ("temperature", "stream")},
+        "response": {"choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}]},
+        "end_user": body.get("user") or "",
+        "metadata": {
+            "user_api_key_alias": "modelsure",
+            "requester_metadata": metadata,
+            "requester_custom_headers": {k: v for k, v in headers.items() if k.startswith("x-")},
+        },
+        "request_tags": list(metadata.get("tags") or []),
+    }

@@ -20,7 +20,7 @@ from .openai_server import (
     slow,
     start_fake_openai,
 )
-from .traffic import Call, litellm_batch, make_calls, native_batch, otlp_batch
+from .traffic import Call, as_litellm_log, litellm_batch, make_calls, native_batch, otlp_batch
 
 __all__ = [
     "DEFAULT_BEHAVIOURS",
@@ -28,6 +28,7 @@ __all__ = [
     "Call",
     "FakeOpenAI",
     "Reply",
+    "as_litellm_log",
     "broken_json",
     "identical",
     "judge",

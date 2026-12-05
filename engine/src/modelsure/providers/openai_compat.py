@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 
-from modelsure import __version__
+from modelsure import __version__, own_calls
 
 Sleep = Callable[[float], Awaitable[None]]
 _RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
@@ -223,8 +223,12 @@ class OpenAICompatClient:
         transport: httpx.AsyncBaseTransport | None = None,
         rpm: int | None = None,
         tpm: int | None = None,
+        gateway: bool = False,
     ) -> None:
-        headers = {"user-agent": f"modelsure/{__version__}"}
+        # Every call is marked as ModelSure's own, so a gateway's log of it is dropped when it
+        # comes back as traffic (see modelsure.own_calls).
+        headers = {"user-agent": f"modelsure/{__version__}", **own_calls.headers()}
+        self.gateway = gateway
         if api_key:
             headers["authorization"] = f"Bearer {api_key}"
         self.base_url = base_url.rstrip("/")
@@ -284,6 +288,15 @@ class OpenAICompatClient:
                     self._paused_until = max(self._paused_until, time.monotonic() + delay)
                 await self._sleep(delay)
 
+    def _body(self, request: ChatRequest) -> dict[str, Any]:
+        """The request body with ModelSure's own-call marks added."""
+        body = request.body()
+        for key, value in own_calls.body_fields(gateway=self.gateway).items():
+            if key == "metadata" and isinstance(body.get("metadata"), dict):
+                value = {**body["metadata"], **value}
+            body[key] = value
+        return body
+
     def _backoff(self, attempt: int) -> float:
         """Exponential backoff with full jitter."""
         ceiling = min(self._backoff_cap_s, self._backoff_base_s * 2 ** (attempt - 1))
@@ -317,7 +330,7 @@ class OpenAICompatClient:
     async def _once(self, request: ChatRequest) -> ChatResult:
         started = time.perf_counter()
         try:
-            response = await self._http.post("/chat/completions", json=request.body())
+            response = await self._http.post("/chat/completions", json=self._body(request))
         except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as error:
             raise _Retry(_network_reason(error)) from error
         self._check(response, response.text)
@@ -347,7 +360,7 @@ class OpenAICompatClient:
         model: str | None = None
         try:
             async with self._http.stream(
-                "POST", "/chat/completions", json=request.body()
+                "POST", "/chat/completions", json=self._body(request)
             ) as response:
                 if response.status_code >= 400:
                     self._check(response, (await response.aread()).decode("utf-8", "replace"))
@@ -443,13 +456,14 @@ class ClientPool:
         timeout_s: float = 120.0,
         rpm: int | None = None,
         tpm: int | None = None,
+        gateway: bool = False,
     ) -> OpenAICompatClient:
         key = (base_url.rstrip("/"), api_key_env)
         client = self._clients.get(key)
         if client is None:
             options = {
                 "max_concurrency": max_concurrency, "timeout_s": timeout_s, "rpm": rpm, "tpm": tpm,
-                **self._options,
+                "gateway": gateway, **self._options,
             }  # fmt: skip
             client = OpenAICompatClient.from_env(base_url, api_key_env, **options)
             self._clients[key] = client

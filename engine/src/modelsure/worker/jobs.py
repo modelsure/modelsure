@@ -19,6 +19,7 @@ from modelsure.eval.types import (
     WorkloadInfo,
 )
 from modelsure.providers import ClientPool, PriceCatalogue, ProviderError
+from modelsure.report import with_speed
 from modelsure.store import BlobNotFoundError, Row, Store
 from modelsure.store.ids import utcnow
 from modelsure.worker.budget import admit, load_budget, month_start
@@ -432,10 +433,7 @@ async def run(ctx: JobContext, job: Job) -> dict[str, Any]:
     summary = result.summary()
     summary["noise_floor_cost_usd"] = round(noise_cost, 6)
     bench_row = await asyncio.to_thread(store.get_benchmark, org_id, bench_id)
-    flags = speed_flags(settings, (bench_row or {}).get("workload_id"), summary["latency"])
-    if flags:
-        summary["latency"]["exceeds_slo"] = True
-        summary["speed_flags"] = flags
+    summary = with_speed(settings, (bench_row or {}).get("workload_id"), summary)
     await asyncio.to_thread(store.finish_run, org_id, run_id, summary, case_rows, outputs)
     if noise_cost:
         await asyncio.to_thread(
@@ -474,33 +472,6 @@ async def _ensure_noise_floor(
         baseline.cost(c.baseline.input_tokens, c.baseline.output_tokens)
         for c in bench.cases[:cases]
     )
-
-
-def speed_flags(settings: Settings, workload_id: str | None, latency: dict[str, Any]) -> list[str]:
-    """Sentences for each speed limit (``workloads.<id>.max_total_ms`` and
-    ``max_first_token_ms``) the tested model's slowest 5% go over.
-    """
-    if not workload_id:
-        return []
-    limits = settings.workloads.get(workload_id)
-    flags = []
-    total, first = latency.get("total_p95_ms"), latency.get("ttft_p95_ms")
-    if limits.max_total_ms is not None and total is not None and total > limits.max_total_ms:
-        flags.append(
-            f"The slowest 5% of answers take {_secs(total)}; this workload's limit is "
-            f"{_secs(limits.max_total_ms)}."
-        )
-    first_limit = limits.max_first_token_ms
-    if first_limit is not None and first is not None and first > first_limit:
-        flags.append(
-            f"The slowest 5% wait {_secs(first)} for the first word; this workload's limit "
-            f"is {_secs(first_limit)}."
-        )
-    return flags
-
-
-def _secs(ms: float) -> str:
-    return f"{ms / 1000:.1f} s" if ms >= 1000 else f"{ms:.0f} ms"
 
 
 HANDLERS: dict[str, Handler] = {

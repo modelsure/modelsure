@@ -46,6 +46,20 @@ _MAKERS: tuple[tuple[str, str], ...] = (
 )
 
 
+#: Hosts as people name them, for messages.
+HOST_NAMES = {
+    "azure": "Azure",
+    "bedrock": "Amazon Bedrock",
+    "vertex": "Vertex AI",
+    "openrouter": "OpenRouter",
+    "fireworks": "Fireworks",
+    "together": "Together",
+    "groq": "Groq",
+    "nvidia": "NVIDIA",
+    "hugging_face": "Hugging Face",
+}
+
+
 @dataclass(frozen=True)
 class ModelInfo:
     """What ModelSure knows about one model. Prices are USD per million tokens.
@@ -82,8 +96,18 @@ class ModelInfo:
             input_tokens * self.input_price_per_m + output_tokens * self.output_price_per_m
         ) / 1e6
 
-    def unpriced_hint(self, endpoint: str | None = None) -> str:
-        """What to do about a missing price, in one sentence."""
+    def unpriced_hint(
+        self,
+        endpoint: str | None = None,
+        *,
+        gateway: bool = False,
+        flags: str = "--input-price and --output-price",
+    ) -> str:
+        """What to do about a missing price, in one sentence or two.
+
+        ``gateway`` when the model is called through a LiteLLM proxy, where the prefix of the
+        model name says which host bills it; ``flags`` names the command's own price options.
+        """
         key = f"{self.id}@{endpoint}" if endpoint and endpoint != "default" else self.id
         if self.self_hosted:
             return (
@@ -91,10 +115,35 @@ class ModelInfo:
                 f"'self_hosting: {{gpu_usd_per_hour: …, tokens_per_second: …}}' to the endpoint, "
                 f"or a price for '{key}' under 'prices:' in modelsure.yaml."
             )
-        return (
-            f"No price is known for {self.id}. Add one for '{key}' under 'prices:' in "
-            "modelsure.yaml (USD per million tokens), or pass --input-price and --output-price."
+        add = (
+            f"Add one for '{key}' under 'prices:' in modelsure.yaml (USD per million tokens), "
+            f"or pass {flags}."
         )
+        where = HOST_NAMES.get(self.host or "")
+        if where:
+            return (
+                f"The model feed has no {where} price for {self.id}, and another host's price "
+                f"would be wrong. {add}"
+            )
+        if gateway:
+            name = self.id.rsplit("/", 1)[-1].lower()
+            return (
+                f"The gateway does not say which host bills {self.id}. Say it under the "
+                f"endpoint's 'deployments:', with the host prefix the proxy's config.yaml uses "
+                f"(for example '{name}: vertex_ai/{name}'), to use that host's price. {add}"
+            )
+        return f"No price is known for {self.id}. {add}"
+
+
+#: Clouds run by a model's maker, which bill its closed models at the maker's own list price when
+#: the feed has no separate price there (Gemini on Vertex AI, but not Gemma).
+_MAKER_CLOUD = {("vertex", "google")}
+
+
+def _spelled_host(model: str) -> str | None:
+    """The host a gateway prefix names (``fireworks_ai/…`` → ``fireworks``), without the feed."""
+    host: str | None = parse(model).host
+    return host
 
 
 def bare_model_id(model: str) -> str:
@@ -210,8 +259,11 @@ class PriceCatalogue:
     def _lookup(self, model: str, where: EndpointSettings | None, host: str | None) -> ModelInfo:
         resolution = self.resolve(model)
         found = resolution.model if resolution is not None else None
-        host = (where.billing_host if where is not None else None) or host
-        host = host or (resolution.host if resolution is not None else None)
+        spelled = resolution.host if resolution is not None else _spelled_host(model)
+        # Priced where it is billed, and nowhere else: a model on an endpoint, or one whose host
+        # is known, only gets that host's price. A gateway bills wherever the model's prefix says.
+        strict = where is not None or host is not None
+        host = (where.billing_host if where is not None else None) or host or spelled
         bundled = _from_bundle(model)
         canonical = found.id if found else (bundled or {}).get("id", model)
         provider = (
@@ -232,11 +284,26 @@ class PriceCatalogue:
             return info(rate, rate, "self_hosting")
         if host == "self_hosted":
             return info(None, None, "unknown")
+        if strict and host is None:
+            # The endpoint (a gateway, say) does not tell where the model is billed. A closed
+            # model costs its maker's list price wherever it is sold (GPT on Azure, Claude on
+            # Bedrock, Gemini on Vertex AI); an open-weight model's price is the host's own, so
+            # without a host it is unknown.
+            if open_weight is not False:
+                return info(None, None, "unknown")
+            hosts: list[str | None] = ["provider_api"]
+        else:
+            # A maker's own cloud bills its closed models at the maker's list price (Gemini on
+            # Vertex AI); open-weight models there have a price of their own, or none.
+            own_cloud = (host, provider) in _MAKER_CLOUD and not open_weight
+            hosts = [host, *(["provider_api"] if own_cloud else [])]
         if found is not None and self._feed is not None:
-            price = self._feed.price(found.id, host=host)
-            if price is not None:
-                return info(price.input_per_m, price.output_per_m, "feed")
-        if bundled is not None:
+            for where_billed in hosts:
+                price = self._feed.price(found.id, host=where_billed, strict=strict)
+                if price is not None:
+                    return info(price.input_per_m, price.output_per_m, "feed")
+        if bundled is not None and (not strict or "provider_api" in hosts):
+            # The bundled list is each maker's own price: only right on the maker's own API.
             return info(
                 float(bundled["input_price_per_m"]), float(bundled["output_price_per_m"]), "bundled"
             )

@@ -9,7 +9,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
-from fakes import FAKE_PRICES, FakeOpenAI, make_calls, native_batch
+from fakes import FAKE_PRICES, FakeOpenAI, litellm_batch, make_calls, native_batch
 from modelsure import __version__
 from modelsure.cli import main
 
@@ -197,7 +197,7 @@ def test_purge_asks_first_and_deletes_one_workload(
     assert unasked.exit_code == 1 and "add --yes" in unasked.output
     done = runner.invoke(main, [*base, "purge", "triage-support-tickets", "--yes"])
     assert done.exit_code == 0, done.output
-    assert done.output.startswith("Deleted 1 workload(s), ")
+    assert done.output.startswith("Deleted 1 workload, ")
     assert "triage-support-tickets" not in runner.invoke(main, [*base, "workloads"]).output
     everything = runner.invoke(main, [*base, "org", "purge", "--yes"])
     assert everything.exit_code == 0, everything.output
@@ -275,3 +275,61 @@ def test_import_help_names_every_format() -> None:
 
     shown = "".join(CliRunner().invoke(main, ["import", "--help"]).output.split())
     assert [i.name for i in importers() if i.name not in shown] == []
+
+
+LITELLM_CONFIG = """\
+model_list:
+  # every bot calls "chat"
+  - model_name: chat
+    litellm_params:
+      model: openai/fake-base
+      api_key: os.environ/OPENAI_API_KEY
+      timeout: 30
+  - model_name: cheap
+    litellm_params:
+      model: openai/fake-same
+      api_key: os.environ/OPENAI_API_KEY
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+"""
+
+
+def test_export_from_litellm_logs_is_valid_and_idempotent(
+    cli: tuple[CliRunner, list[str]], tmp_path: Path
+) -> None:
+    runner, base = cli
+    logs = tmp_path / "litellm.jsonl"
+    logs.write_text(
+        "\n".join(json.dumps(p) for p in litellm_batch(make_calls(300), model_group="chat")),
+        encoding="utf-8",
+    )
+    assert runner.invoke(main, [*base, "import", str(logs)]).exit_code == 0
+    runner.invoke(main, [*base, "bench", "build", "triage-support-tickets"])
+    runner.invoke(main, [*base, "run", "triage-support-tickets", "--model", "fake-same"])
+    signed = runner.invoke(
+        main,
+        [*base, "sign-off", "triage-support-tickets", "--model", "fake-same",
+         "--by", "Head of support", "--note", "Same answers."],
+    )  # fmt: skip
+    assert signed.exit_code == 0, signed.output
+    config = tmp_path / "config.yaml"
+    config.write_text(LITELLM_CONFIG, encoding="utf-8")
+
+    diff = runner.invoke(main, [*base, "export", "--config", str(config)]).output
+    # Three workloads call "chat" and one moves: "chat" stays, the mover gets its own entry,
+    # called the way the existing "cheap" entry calls the same model.
+    assert "+  - model_name: triage-support-tickets  # was chat" in diff
+    assert "+      model: openai/fake-same" in diff
+    assert "+      api_key: os.environ/OPENAI_API_KEY" in diff
+    assert "-" + " " * 6 not in diff
+    added = [line[1:] for line in diff.splitlines() if line.startswith("+") and line[1:2] == " "]
+    after = LITELLM_CONFIG.replace("general_settings:", "\n".join(added) + "\ngeneral_settings:")
+    entries = yaml.safe_load(after)["model_list"]
+    assert [e["model_name"] for e in entries] == ["chat", "cheap", "triage-support-tickets"]
+
+    config.write_text(after, encoding="utf-8")
+    again = runner.invoke(main, [*base, "export", "--config", str(config)])
+    assert again.output.endswith("# config.yaml already has this change.\n")
+
+    patch = runner.invoke(main, [*base, "export", "--format", "patch", "--config", str(config)])
+    assert '-    model="chat",' in patch.output and '+    model="cheap",' in patch.output

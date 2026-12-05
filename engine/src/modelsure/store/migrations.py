@@ -61,7 +61,29 @@ def _job_owner(conn: Connection) -> None:
         conn.execute(text("ALTER TABLE jobs ADD COLUMN owner VARCHAR(128)"))
 
 
-MIGRATIONS: tuple[Migration, ...] = (_initial_schema, _job_owner)
+def _received_at(conn: Connection) -> None:
+    """Requests remember when they were received, so retention counts from then, and are found by
+    id across sources, so a file imported twice under two names is stored once (version 3).
+
+    Rows stored before this version are treated as received now: their text is kept for a full
+    retention period from the upgrade, never deleted early.
+    """
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_requests_org_external ON requests (org_id, external_id)"
+        )
+    )
+    if "received_at" not in {c["name"] for c in inspect(conn).get_columns("requests")}:
+        kind = "TIMESTAMP WITH TIME ZONE" if conn.dialect.name == "postgresql" else "DATETIME"
+        conn.execute(text(f"ALTER TABLE requests ADD COLUMN received_at {kind}"))
+    conn.execute(
+        schema.requests.update()
+        .where(schema.requests.c.received_at.is_(None))
+        .values(received_at=datetime.now(UTC))
+    )
+
+
+MIGRATIONS: tuple[Migration, ...] = (_initial_schema, _job_owner, _received_at)
 """Every migration, in order. Position ``i`` is schema version ``i + 1``."""
 
 LATEST_VERSION = len(MIGRATIONS)

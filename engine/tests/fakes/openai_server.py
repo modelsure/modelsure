@@ -183,6 +183,8 @@ class FakeOpenAI:
     server: ThreadingHTTPServer | None = None
     calls: dict[str, int] = field(default_factory=dict)
     requests: list[dict[str, Any]] = field(default_factory=list)
+    #: The headers of each request in ``requests``, lower-cased.
+    headers: list[dict[str, str]] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     @property
@@ -218,6 +220,7 @@ class FakeOpenAI:
         with self._lock:
             self.calls.clear()
             self.requests.clear()
+            self.headers.clear()
 
     def handle(self, handler: BaseHTTPRequestHandler, body: dict[str, Any]) -> None:
         model = str(body.get("model"))
@@ -225,6 +228,7 @@ class FakeOpenAI:
             self.calls[model] = self.calls.get(model, 0) + 1
             call = self.calls[model]
             self.requests.append(body)
+            self.headers.append({k.lower(): v for k, v in handler.headers.items()})
         behaviour = self.behaviours.get(model)
         if behaviour is None:
             self._json(handler, 404, {"error": {"message": f"The model '{model}' does not exist"}})

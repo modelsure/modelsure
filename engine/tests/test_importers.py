@@ -119,7 +119,7 @@ def test_folders_globs_and_gzip_are_read(tmp_path: Path, store: Store, settings:
     service = IngestService(store, settings)
     assert import_file(service, DEFAULT_ORG, tmp_path / "logs").accepted == 6
     by_glob = import_file(service, DEFAULT_ORG, f"{tmp_path}/logs/**/*.jsonl*")
-    assert by_glob.accepted == 6  # A glob is a source of its own.
+    assert (by_glob.accepted, by_glob.duplicates) == (0, 6)  # the same files, found by a glob
 
 
 def test_the_flat_line_from_the_docs_is_imported(
@@ -163,6 +163,24 @@ def test_lines_without_ids_are_not_imported_twice(
     assert import_file(service, DEFAULT_ORG, path).accepted == 4
     again = import_file(service, DEFAULT_ORG, path)
     assert (again.accepted, again.duplicates) == (0, 4)
+
+
+def test_the_same_requests_under_another_file_name_are_not_imported_twice(
+    tmp_path: Path, store: Store, settings: Settings
+) -> None:
+    with_ids = native_batch(make_calls(4))["requests"]
+    without_ids = [{k: v for k, v in item.items() if k != "id"} for item in with_ids]
+    service = IngestService(store, settings)
+    for items in (with_ids, without_ids):
+        first = write_jsonl(tmp_path / "logs-monday.jsonl", items)
+        copy = write_jsonl(tmp_path / "copy-of-logs.jsonl", items)
+        assert import_file(service, DEFAULT_ORG, first).accepted == 4
+        again = import_file(service, DEFAULT_ORG, copy)
+        assert (again.accepted, again.duplicates) == (0, 4)
+        # Nothing new arrived, so the copy is not listed as a source of traffic.
+        assert [s["name"] for s in store.list_sources(DEFAULT_ORG)] == ["logs-monday.jsonl"]
+        store.purge_org(DEFAULT_ORG)
+        store.ensure_org(DEFAULT_ORG, "Default")
 
 
 def test_nothing_usable_fails_quoting_the_first_problem(

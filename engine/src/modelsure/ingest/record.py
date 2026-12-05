@@ -58,6 +58,9 @@ class RequestRecord:
     # "text", or what else the call takes in or makes: "image", "video", "audio", "mixed".
     # Set by :func:`modelsure.ingest.modality.detect` at ingest.
     modality: str = "text"
+    # Sent by ModelSure itself while testing a model, and come back through a gateway's log
+    # (see :mod:`modelsure.own_calls`). Never stored.
+    own_call: bool = False
 
     @property
     def has_body(self) -> bool:

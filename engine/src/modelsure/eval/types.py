@@ -182,6 +182,8 @@ class ModelTarget:
     endpoint: str | None = None
     rpm: int | None = None
     tpm: int | None = None
+    #: The endpoint is a LiteLLM proxy (calls through it are tagged so its logs can be dropped).
+    gateway: bool = False
 
     @property
     def priced(self) -> bool:

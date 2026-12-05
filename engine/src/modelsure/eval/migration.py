@@ -89,29 +89,48 @@ def _run(
     benches: dict[str, Row] = {}
     for workload in plan.workloads:
         records = list(workload.cases)
-        for record in records:
-            record.workload = workload.name
-        result = service.ingest(org, "file", plan.input_path.name, records, share_gate=False)
-        workload_id = next(iter(result.workloads), None)
-        if workload_id is None:
-            notes.append(f"{workload.name}: these requests were already stored; reusing them.")
-            workload_id = workload.name
+        if workload.workload_id is not None:
+            workload_id = workload.workload_id
+            current = store.get_benchmark(org, workload.current_bench or "")
+            if current is not None:
+                benches[workload_id] = current
+                continue
+        else:
+            assert plan.input_path is not None
+            for record in records:
+                record.workload = workload.name
+            result = service.ingest(org, "file", plan.input_path.name, records, share_gate=False)
+            workload_id = next(iter(result.workloads), None) or workload.name
+        before = (store.get_workload(org, workload_id) or {}).get("current_bench_id")
         job_id = request_benchmark(store, org, workload_id, len(records), owner=owner)
         _drain(store, settings, catalogue, owner)
         job = queue.get(job_id) or {}
         if job.get("state") != "done":
-            notes.append(f"{workload.name}: no benchmark ({job.get('error') or 'unknown error'}).")
+            notes.append(f"{workload_id}: no benchmark ({job.get('error') or 'unknown error'}).")
             continue
         bench = store.get_benchmark(org, job["result"]["bench_id"])
-        if bench is not None:
-            benches[workload_id] = bench
+        if bench is None:
+            continue
+        benches[workload_id] = bench
+        if before and before != bench["id"]:
+            notes.append(
+                f"{workload_id}: built {bench['id']}, which replaces {before} as its current "
+                "benchmark."
+            )
+        else:
+            notes.append(f"{workload_id}: built {bench['id']}, its first benchmark.")
 
     contenders: list[Row] = []
     for candidate in plan.candidates:
         model, _, named = candidate.model.partition("@")
         where = named or endpoint
         try:
-            notes.extend(f"{model}: {n}" for n in model_notes(settings, catalogue, model, where))
+            notes.extend(
+                f"{model}: {n}"
+                for n in model_notes(
+                    settings, catalogue, model, where, flags="--price MODEL=IN/OUT"
+                )
+            )
             contenders.append(add_contender(store, settings, catalogue, org, model, endpoint=where))
         except (ActionError, ConfigError) as error:
             notes.append(f"{candidate.model}: not tested. {error}")

@@ -20,6 +20,7 @@ import json
 from datetime import datetime
 from typing import Any
 
+from modelsure import own_calls
 from modelsure.ingest import modality
 from modelsure.ingest.record import (
     RecordError,
@@ -194,6 +195,7 @@ def parse_litellm_item(item: Any) -> RequestRecord | None:
         metadata_only=not messages,
     )
     modality.classify(record, media_kind)
+    record.own_call = own_calls.is_own(item)
     return record
 
 
@@ -275,7 +277,10 @@ def parse_spend_log_row(item: Any) -> RequestRecord | None:
         "status": row.get("status"),
         "trace_id": row.get("session_id") or None,
     }
-    return parse_litellm_item(payload)
+    record = parse_litellm_item(payload)
+    if record is not None:
+        record.own_call = record.own_call or own_calls.is_own(row)
+    return record
 
 
 def _decoded(value: Any) -> Any:

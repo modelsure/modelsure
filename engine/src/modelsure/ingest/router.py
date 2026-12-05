@@ -79,7 +79,7 @@ def _is_protobuf(request: Request) -> bool:
 
 
 def _counts_headers(result: IngestResult) -> dict[str, str]:
-    """The same counts as headers, for OTLP replies whose body must stay OTLP."""
+    """The same counts as headers, on every ingest reply (an OTLP body must stay OTLP)."""
     return {
         "X-ModelSure-Accepted": str(result.accepted),
         "X-ModelSure-Kept-In-Full": str(result.bodies_kept),
@@ -142,12 +142,12 @@ def create_ingest_router(store: Store, settings: Settings) -> APIRouter:
             raise HTTPException(400, str(error)) from error
 
     @router.post("/ingest/v1/requests")
-    async def ingest_requests(request: Request, org_id: str = org) -> dict[str, Any]:
+    async def ingest_requests(request: Request, org_id: str = org) -> JSONResponse:
         """ModelSure native format, as sent by the SDKs."""
         payload = _json(await _read_body(request, limit))
         parsed = parse(_native, payload)
         result = await accept(request, org_id, parsed, "sdk-init", "sdk")
-        return {"ok": True, **result.as_dict()}
+        return JSONResponse({"ok": True, **result.as_dict()}, headers=_counts_headers(result))
 
     async def ingest_traces(request: Request, org_id: str = org) -> Response:
         """OTLP/HTTP, JSON or protobuf. Replies with an OTLP ``ExportTraceServiceResponse`` in
@@ -177,12 +177,12 @@ def create_ingest_router(store: Store, settings: Settings) -> APIRouter:
         router.add_api_route(path, ingest_traces, methods=["POST"], include_in_schema=False)
 
     @router.post("/ingest/v1/litellm")
-    async def ingest_litellm(request: Request, org_id: str = org) -> dict[str, Any]:
+    async def ingest_litellm(request: Request, org_id: str = org) -> JSONResponse:
         """A LiteLLM ``generic_api`` callback batch of ``StandardLoggingPayload`` objects."""
         payload = _json(await _read_body(request, limit))
         parsed = parse(_litellm, payload)
         result = await accept(request, org_id, parsed, "litellm-callback", "litellm")
-        return {"ok": True, **result.as_dict()}
+        return JSONResponse({"ok": True, **result.as_dict()}, headers=_counts_headers(result))
 
     @router.get("/ingest/v1/ping")
     async def ping(org_id: str = org) -> dict[str, Any]:

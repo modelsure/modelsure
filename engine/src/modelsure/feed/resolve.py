@@ -50,6 +50,7 @@ _ROUTES: tuple[tuple[str, str | None], ...] = (
     ("mistral/", "provider_api"),
     ("deepseek/", "provider_api"),
     ("xai/", "provider_api"),
+    ("dashscope/", "provider_api"),
     ("deepinfra/", None),
     ("litellm_proxy/", None),
 )

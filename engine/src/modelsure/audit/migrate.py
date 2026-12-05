@@ -17,10 +17,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from modelsure.feed import Feed, Price
+from modelsure.report import plural
 from modelsure.suggest import Rules, suggest
 
 if TYPE_CHECKING:
     from modelsure.ingest.record import RequestRecord
+    from modelsure.store import Store
 
 MAX_CASES = 150
 #: Answers from another model are rarely the same length as today's. The range allows for that.
@@ -54,12 +56,18 @@ class Candidate:
 
 @dataclass(frozen=True)
 class Workload:
-    """One job the `--from` model does, with the requests that will become its test cases."""
+    """One job the `--from` model does, with the requests that will become its test cases.
+
+    From stored traffic, ``workload_id`` names the stored workload and ``current_bench`` its
+    current benchmark, which the run uses as it is.
+    """
 
     key: str
     name: str
     requests: int
     cases: tuple[RequestRecord, ...]
+    workload_id: str | None = None
+    current_bench: str | None = None
 
 
 @dataclass(frozen=True)
@@ -78,7 +86,8 @@ class MigrationPlan:
 
     from_model: str
     from_feed_id: str | None
-    input_path: Path
+    #: The traffic file, or None when the plan uses traffic already stored.
+    input_path: Path | None
     total_requests: int
     workloads: tuple[Workload, ...]
     candidates: tuple[Candidate, ...]
@@ -146,6 +155,58 @@ def read_traffic(
     return total, workloads, skipped
 
 
+def read_stored(
+    store: Store, org_id: str, from_model: str, feed: Feed, *, max_cases: int = MAX_CASES
+) -> tuple[int, list[Workload], list[str]]:
+    """Like :func:`read_traffic`, from the traffic already stored: the workloads whose current
+    model is `from_model`, with their requests kept in full.
+    """
+    from modelsure.ingest.record import RequestRecord
+
+    wanted = _same_model(from_model, feed)
+    benches = {b["id"]: b for b in store.list_benchmarks(org_id)}
+    total, workloads, skipped, seen = 0, [], [], []
+    for row in store.list_workloads(org_id):
+        bench = benches.get(row.get("current_bench_id") or "")
+        model = ((bench or {}).get("summary") or {}).get("baseline_model") or row.get(
+            "baseline_model"
+        )
+        if not model:
+            continue
+        seen.append(f"{row['id']} ({model})")
+        if not wanted(str(model)):
+            continue
+        total += int(row.get("request_count") or 0)
+        cases = tuple(
+            RequestRecord(
+                ts=r["ts"], model=r["model"], input_tokens=r["input_tokens"],
+                output_tokens=r["output_tokens"], cached_tokens=r["cached_tokens"],
+            )
+            for r in store.bodied_requests(
+                org_id, row["id"], limit=int(bench["case_count"]) if bench else max_cases
+            )
+        )  # fmt: skip
+        if cases or bench is not None:
+            workloads.append(
+                Workload(row["id"], row["id"], int(row.get("request_count") or 0), cases,
+                         row["id"], bench["id"] if bench else None)
+            )  # fmt: skip
+        else:
+            skipped.append(row["id"])
+    if not workloads and not skipped:
+        found = ", ".join(seen[:5]) or "none yet"
+        raise MigrateError(
+            f"No stored traffic uses {from_model} (workloads stored: {found}). Import your logs "
+            "first with 'modelsure import FILE', or pass the export with --input FILE."
+        )
+    if not workloads:
+        raise MigrateError(
+            f"The stored requests that use {from_model} were not kept in full, so there is "
+            "nothing to replay. Import an export with prompts and answers, or pass it with --input."
+        )
+    return total, workloads, skipped
+
+
 def suggest_candidates(
     feed: Feed, from_model: str, *, limit: int = 3, rules: Rules | None = None
 ) -> list[Candidate]:
@@ -208,16 +269,28 @@ def estimate_cost(
 def plan_migration(
     feed: Feed,
     from_model: str,
-    input_path: Path,
+    input_path: Path | None,
     *,
     to: Sequence[str] = (),
     today: dt.date | None = None,
     max_cases: int = MAX_CASES,
     rules: Rules | None = None,
     prices: Mapping[str, tuple[float, float]] | None = None,
+    store: Store | None = None,
+    org_id: str | None = None,
 ) -> MigrationPlan:
-    """Read the traffic, pick the models and price the run. Makes no network call."""
-    total, workloads, skipped = read_traffic(input_path, from_model, feed, max_cases=max_cases)
+    """Read the traffic, pick the models and price the run. Makes no network call.
+
+    With no ``input_path``, the traffic already in ``store`` is used.
+    """
+    if input_path is not None:
+        total, workloads, skipped = read_traffic(input_path, from_model, feed, max_cases=max_cases)
+    elif store is not None and org_id is not None:
+        total, workloads, skipped = read_stored(
+            store, org_id, from_model, feed, max_cases=max_cases
+        )
+    else:
+        raise MigrateError("Pass the traffic to test with --input FILE.")
     if to:
         candidates = [Candidate(m, "your choice") for m in to]
     else:
@@ -272,10 +345,21 @@ def run_with_engine(plan: MigrationPlan, *, detail: bool, as_json: bool, **optio
 def describe(plan: MigrationPlan) -> list[str]:
     """The lines printed before the cost question, as in the docs example."""
     count = len(plan.workloads)
-    lines = [
-        f"Read {plan.total_requests:,} requests · {count} workload{'s' if count != 1 else ''} "
-        f"run{'s' if count == 1 else ''} {plan.from_model}"
-    ]
+    runs = f"{plural(count, 'workload')} run{'s' if count == 1 else ''} {plan.from_model}"
+    if plan.input_path is None:
+        lines = [
+            f"No --input given, so this uses the traffic already stored: "
+            f"{plural(plan.total_requests, 'request')} · {runs}"
+        ]
+        for workload in plan.workloads:
+            if workload.current_bench:
+                lines.append(
+                    f"{workload.name}: uses its current benchmark {workload.current_bench}"
+                )
+            else:
+                lines.append(f"{workload.name}: a first benchmark will be built")
+    else:
+        lines = [f"Read {plural(plan.total_requests, 'request')} · {runs}"]
     sizes = [len(w.cases) for w in plan.workloads]
     if len(set(sizes)) == 1:
         each = " each" if count > 1 else ""

@@ -24,6 +24,7 @@ def results(*runs: dict[str, Any]) -> Results:
     table = object.__new__(Results)
     table.runs = list(runs)
     table.unpriced = {r["id"] for r in runs if not r["price_known"]}
+    table.slow = set()
     table.bench_workload = {"b1": "w1"}
     table.allowed = None
     return table

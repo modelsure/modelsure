@@ -34,7 +34,7 @@ def test_audit_prints_the_table_and_the_next_command(runner: CliRunner, project:
     assert result.exit_code == 0, result.output
     assert "gemini-3.6-flash" in result.stdout
     assert "retires on Vertex AI" in result.stdout
-    assert "uvx modelsure migrate --from" in result.stdout
+    assert "modelsure migrate --from" in result.stdout
     assert "bundled with this version" in result.stderr
 
 
@@ -148,7 +148,7 @@ def test_migrate_hands_the_plan_to_the_engine(
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (["--from", "gpt-4.1-mini"], "Give one of --input FILE or --source KIND."),
+        (["--from", "gpt-4.1-mini"], "Pass the traffic to test with --input FILE."),
         (["--from", "gpt-4.1-mini", "--source", "langfuse"], "Export the requests to a JSONL file"),
         (
             ["--from", "gpt-4o", "--input", "{traces}"],

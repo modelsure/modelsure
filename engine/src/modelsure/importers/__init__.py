@@ -5,8 +5,8 @@ reads JSON Lines, JSON documents and CSV, gzipped or not, and works out the shap
 item. Each shape is one :class:`~modelsure.importers.registry.Importer`; the built-in ones are
 listed with ``modelsure import --help``.
 
-Importing twice is harmless: a request with an id is stored once per source, and a request
-without one gets a stable id from a hash of its content.
+Importing twice is harmless, whatever the files are called: a request is stored once, found by
+its id, or by a hash of its content when it has none, across every file and live connection.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
+from modelsure import own_calls
 from modelsure.importers.registry import (
     Importer,
     ImportFailed,
@@ -230,6 +231,7 @@ def import_file(
         if record is None:
             total.skipped[SKIPPED_NOT_A_CHAT] += 1
             continue
+        record.own_call = record.own_call or own_calls.is_own(item)
         if workload:
             record.workload = workload
         record.external_id = record.external_id or stable_id(record)
@@ -256,7 +258,8 @@ def nothing_kept_reason(result: IngestResult) -> str | None:
         return None
     reasons = ", ".join(f"{why} ({count:,})" for why, count in result.metadata_only.most_common())
     return (
-        f"None of the {result.accepted:,} requests kept their prompt and answer, so none can be "
+        f"{'The request' if result.accepted == 1 else f'None of the {result.accepted:,} requests'}"
+        f" kept {'no' if result.accepted == 1 else 'their'} prompt and answer, so none can be "
         f"tested ({reasons or 'no reason recorded'}). Export the requests with their messages "
         "and responses, then import again."
     )

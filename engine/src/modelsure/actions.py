@@ -91,7 +91,12 @@ def add_contender(
 
 
 def model_notes(
-    settings: Settings, catalogue: PriceCatalogue, model_id: str, endpoint: str | None = None
+    settings: Settings,
+    catalogue: PriceCatalogue,
+    model_id: str,
+    endpoint: str | None = None,
+    *,
+    flags: str = "--input-price and --output-price",
 ) -> list[str]:
     """Plain sentences about a model before it is tested: not in the feed, or no price yet."""
     notes = []
@@ -107,7 +112,8 @@ def model_notes(
         return notes
     info = catalogue.lookup(model_id, endpoint=resolved)
     if not info.priced:
-        notes.append(f"Cost will show as unknown. {info.unpriced_hint(resolved.name)}")
+        hint = info.unpriced_hint(resolved.name, gateway=resolved.kind == "litellm", flags=flags)
+        notes.append(f"Cost will show as unknown. {hint}")
     return notes
 
 

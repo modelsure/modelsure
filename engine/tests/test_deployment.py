@@ -3,6 +3,7 @@ retention, S3 storage and graceful shutdown."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import signal
@@ -10,7 +11,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from click.testing import CliRunner
 from fastapi.testclient import TestClient
 
 from fakes import make_calls, native_batch
+from modelsure.actions import request_benchmark
 from modelsure.cli import main
 from modelsure.config import ConfigError, Settings, load_settings
 from modelsure.ingest import IngestService, create_ingest_app
@@ -32,8 +34,10 @@ from modelsure.store.blobs import (
     retention_from_ref,
     snap_retention,
 )
+from modelsure.store.ids import utcnow
 from modelsure.store.migrations import LATEST_VERSION, upgrade
 from modelsure.store.repo import create_db_engine, postgres_url
+from modelsure.worker import Worker
 
 
 def test_postgres_urls_use_psycopg_and_keep_the_query() -> None:
@@ -196,11 +200,47 @@ def test_expired_request_text_is_pruned(store: Store, settings: Settings) -> Non
     _ingest(store, settings)
     workload = store.list_workloads(DEFAULT_ORG)[0]["id"]
     refs = [r["blob_ref"] for r in store.bodied_requests(DEFAULT_ORG, workload)]
-    newest = max(c.ts for c in make_calls(6))
-    assert store.prune_expired_bodies(now=newest + timedelta(hours=12)) == 0
-    assert store.prune_expired_bodies(now=newest + timedelta(days=2)) == 6
+    received = utcnow()
+    assert store.prune_expired_bodies(now=received + timedelta(hours=12)) == 0
+    assert store.prune_expired_bodies(now=received + timedelta(days=2)) == 6
     assert store.count_requests(DEFAULT_ORG) == {"requests": 6, "bodies": 0}
     assert not any(store.blobs.exists(ref) for ref in refs)
+
+
+def test_history_imported_today_keeps_its_text_for_the_whole_retention(
+    store: Store, settings: Settings
+) -> None:
+    # Logs from a year ago, imported now, with one day of retention.
+    store.set_body_retention_days(DEFAULT_ORG, 1)
+    old = datetime(2025, 11, 1, 9, 0, tzinfo=UTC)
+    records, _ = parse_native(native_batch(make_calls(6, start=old)))
+    IngestService(store, settings).ingest(DEFAULT_ORG, "file", "old.jsonl", records)
+    assert store.prune_expired_bodies(now=utcnow() + timedelta(hours=12)) == 0
+    workload = store.list_workloads(DEFAULT_ORG)[0]["id"]
+    kept = store.bodied_requests(DEFAULT_ORG, workload)
+    # The original time is kept for analysis.
+    assert kept and all(row["ts"].year == 2025 for row in kept)
+    assert store.prune_expired_bodies(now=utcnow() + timedelta(days=2)) == 6
+
+
+def test_text_frozen_into_the_current_benchmark_is_kept_while_it_is_current(
+    store: Store, settings: Settings
+) -> None:
+    store.set_body_retention_days(DEFAULT_ORG, 7)
+    records, _ = parse_native(native_batch(make_calls(90)))
+    IngestService(store, settings).ingest(DEFAULT_ORG, "file", "t.jsonl", records)
+    triage = next(w for w in store.list_workloads(DEFAULT_ORG) if w["task_type"] == "extraction")
+    request_benchmark(store, DEFAULT_ORG, triage["id"])
+    asyncio.run(Worker(store, settings).run_until_idle())
+    frozen = store.list_benchmarks(DEFAULT_ORG, triage["id"])[0]["case_count"]
+
+    later = utcnow() + timedelta(days=8)
+    # Every other request loses its text; the benchmark's cases keep theirs.
+    assert store.prune_expired_bodies(now=later) == 90 - frozen
+    assert len(store.bodied_requests(DEFAULT_ORG, triage["id"])) == frozen
+    # Once the benchmark is no longer current, retention applies to them too.
+    store.update_workload(DEFAULT_ORG, triage["id"], current_bench_id=None)
+    assert store.prune_expired_bodies(now=later) == frozen
 
 
 # -- S3 ---------------------------------------------------------------------------------------

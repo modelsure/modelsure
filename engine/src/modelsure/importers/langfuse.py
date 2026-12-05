@@ -47,9 +47,32 @@ def _get(item: dict[str, Any], camel: str, snake: str) -> Any:
     return item.get(camel, item.get(snake))
 
 
+#: Fields only a Langfuse observation has, whichever export wrote it (UI, API, blob storage).
+_OBSERVATION_FIELDS = (
+    "completionStartTime", "completion_start_time", "usageDetails", "usage_details",
+    "costDetails", "cost_details", "providedModelName", "provided_model_name", "promptTokens",
+    "modelParameters", "model_parameters", "parentObservationId", "parent_observation_id",
+)  # fmt: skip
+#: Fields of a LiteLLM logging payload, which also has ``trace_id``, ``startTime`` and
+#: ``completionStartTime`` but is never a Langfuse observation.
+_LITELLM_FIELDS = ("call_type", "custom_llm_provider", "model_group", "response_cost")
+
+
+def _kind(item: dict[str, Any]) -> str:
+    return str(item.get("type") or "").upper()
+
+
 def is_langfuse_item(item: dict[str, Any]) -> bool:
-    if item.get("type") in _TYPES and _get(item, "traceId", "trace_id"):
+    """An observation (any export spelling, ``type`` in any case or left out), or a trace that
+    carries its observations.
+    """
+    if any(field in item for field in _LITELLM_FIELDS):
+        return False
+    trace_id = _get(item, "traceId", "trace_id")
+    if trace_id and _kind(item) in _TYPES:
         return True
+    if trace_id and _get(item, "startTime", "start_time") is not None:
+        return any(field in item for field in _OBSERVATION_FIELDS)
     observations = item.get("observations")
     return isinstance(observations, list) and ("htmlPath" in item or "timestamp" in item)
 
@@ -135,7 +158,9 @@ def parse_langfuse_observation(item: Any) -> RequestRecord | None:
     """One generation as a record; ``None`` for spans, events and other observations."""
     if not isinstance(item, dict):
         raise RecordError("each observation must be an object")
-    if item.get("type") != "GENERATION":
+    # An export of generations alone may leave out ``type``; then a model makes it one.
+    kind = _kind(item) or ("GENERATION" if item.get("model") else "")
+    if kind != "GENERATION":
         return None
     model = item.get("model") or as_object(_get(item, "modelParameters", "model_parameters")).get(
         "model"

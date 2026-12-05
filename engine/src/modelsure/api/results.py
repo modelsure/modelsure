@@ -18,9 +18,9 @@ from modelsure.config import ConfigError
 from modelsure.contract import iso, run_to_contract
 from modelsure.costs import RunCosts
 from modelsure.eval.baseline.stats import benjamini_hochberg
-from modelsure.export import Move, Moves, render
+from modelsure.export import Move, Moves, callers, render
 from modelsure.feed import Event
-from modelsure.providers import bare_model_id
+from modelsure.report import too_slow, with_speed
 
 CHEAPEST_SAFE = "cheapest-safe"
 SNAPSHOT_ID = "current"
@@ -87,15 +87,21 @@ class Results:
         #: `price_known: false` and a placeholder 0%, never rank as cheaper and never enter a
         #: plan's total.
         self.unpriced: set[str] = set()
+        #: Runs too slow for their workload's speed limit, as the limits read today. They are
+        #: never recommended, never part of a cheapest plan and cannot be signed off.
+        self.slow: set[str] = set()
+        self.bench_workload = {b["id"]: wid for wid, b in ws.current_benches.items()}
         self.runs = []
         for row in ws.latest_runs:
             delta = costs.delta_pct(row)
-            result = {**(row.get("result") or {}), "cost_delta_pct": delta}
-            data = run_contract({**row, "result": result})
+            workload_id = self.bench_workload.get(row["benchmark_id"])
+            result = with_speed(ws.settings, workload_id, row.get("result") or {})
+            data = run_contract({**row, "result": {**result, "cost_delta_pct": delta}})
             if delta is None:
                 self.unpriced.add(data["id"])
+            if too_slow(result):
+                self.slow.add(data["id"])
             self.runs.append(data)
-        self.bench_workload = {b["id"]: wid for wid, b in ws.current_benches.items()}
         self.labels = {c["id"]: c["label"] for c in ws.contenders()}
         self.allowed = self._committed_contenders()
 
@@ -124,6 +130,10 @@ class Results:
         """Whether a run may be part of a plan: its cost is known and it is billed as allowed."""
         return self.priced(run) and (self.allowed is None or run["contender_id"] in self.allowed)
 
+    def proven(self, run: dict[str, Any]) -> bool:
+        """A Switch answer from a model fast enough for the workload: the only kind recommended."""
+        return run["verdict"] == "switch" and run["id"] not in self.slow
+
     # ---- the table ---------------------------------------------------------------------
 
     def runs_for(self, workload_id: str) -> list[dict[str, Any]]:
@@ -134,6 +144,7 @@ class Results:
             self.runs_for(workload_id),
             key=lambda r: (
                 _VERDICT_ORDER[r["verdict"]],
+                r["id"] in self.slow,  # too slow ranks after every model fast enough
                 not self.priced(r),  # an unknown cost never ranks as cheaper
                 r["cost_delta_pct"],
                 -r["quality_diff_pts"],
@@ -142,7 +153,7 @@ class Results:
 
     def recommended(self, workload_id: str) -> dict[str, Any] | None:
         """The cheapest model proven as good as the current one, if it is cheaper."""
-        safe = [r for r in self.ranked(workload_id) if r["verdict"] == "switch"]
+        safe = [r for r in self.ranked(workload_id) if self.proven(r)]
         safe = [r for r in safe if self.plannable(r) and r["cost_delta_pct"] < 0]
         return min(safe, key=lambda r: r["cost_delta_pct"]) if safe else None
 
@@ -213,7 +224,7 @@ class Results:
                 for i, r in enumerate(ranked)
             ],
             "best_contender_id": best["contender_id"],
-            "clean_switch": best["verdict"] == "switch",
+            "clean_switch": self.proven(best),
             "what_breaks": self.what_breaks(best),
         }
 
@@ -356,7 +367,7 @@ class Results:
                     f"all-{contender_id}",
                     f"Every tested workload on {self.labels.get(contender_id, contender_id)}",
                     contender_id, total, current, workloads, kind="what_if",
-                    not_switch=sum(1 for r in moved if r["verdict"] != "switch"),
+                    not_switch=sum(1 for r in moved if not self.proven(r)),
                 )
             )  # fmt: skip
         return plans
@@ -462,19 +473,33 @@ class Results:
             f"month · prices as of {dt.datetime.now(dt.UTC).date().isoformat()}",
             "# ModelSure does not apply this change. Review it and merge it in your repository.",
         ]
-        users: dict[str, set[str]] = {}
-        for workload in self.ws.workload_rows:
-            model = self.ws.baseline_model(workload)
-            if model:
-                users.setdefault(bare_model_id(model), set()).add(workload["id"])
+        unproven = []
+        for move in self.moves(plan):
+            if move["run_id"] in self.slow:
+                unproven.append(f"{move['workload_id']} (too slow)")
+            elif move["verdict"] != "switch":
+                unproven.append(move["workload_id"])
+        if unproven:
+            head.append(
+                "# A what-if, not a recommendation: not a proven switch for "
+                + ", ".join(unproven)
+                + "."
+            )
+        users, alias_users, aliases = callers(
+            self.ws.store, self.ws.org_id, self.ws.workload_rows, self.ws.baseline_model
+        )
         moves = Moves(
             [
-                Move(w["id"], old, to["model_id"], to.get("endpoint"), bool(w["critical"]))
+                Move(
+                    w["id"], old, to["model_id"], to.get("endpoint"), bool(w["critical"]),
+                    aliases.get(w["id"]),
+                )
                 for w, old, to, _ in rows
             ],
             "plan",
             users,
-        )
+            alias_users,
+        )  # fmt: skip
         return render(moves, self.ws.settings, fmt=fmt, header=head)
 
     def record_sign_off(
@@ -503,6 +528,12 @@ class Results:
             raise ActionError(
                 f"Only proven switches can be recorded; {', '.join(unproven)} "
                 "would move to a model that is not shown to be as good."
+            )
+        slow = [m["workload_id"] for m in moves if m["run_id"] in self.slow]
+        if slow:
+            raise ActionError(
+                f"Only models fast enough can be recorded; the model is too slow for "
+                f"{', '.join(slow)} (see the speed limits under 'workloads:' in modelsure.yaml)."
             )
         named = str(approver).strip() if approver is not None else self.ws.principal.handle
         require(bool(named) and len(named) <= 128, "Name who approves this, in 128 characters.")

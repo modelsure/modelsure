@@ -44,6 +44,7 @@ def target_for(
         endpoint=resolved.name,
         rpm=resolved.rpm,
         tpm=resolved.tpm,
+        gateway=resolved.kind == "litellm",
     )
 
 

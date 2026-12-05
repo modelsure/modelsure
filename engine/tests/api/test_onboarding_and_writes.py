@@ -198,3 +198,10 @@ def test_cloud_terms_are_saved_with_the_budget_and_kept_by_later_saves(
     )
     assert bad.status_code == 400
     assert "Cloud terms not saved" in bad.json()["error"]
+
+
+def test_the_session_names_the_ingest_port_sdks_and_collectors_use(client: TestClient) -> None:
+    # The app is open on port 4000; traffic goes to the OpenTelemetry port, 4318.
+    deployment = api(client, "get-session")["deployment"]
+    assert deployment["app_url"] == "http://localhost:4000"
+    assert deployment["ingest_url"] == "http://localhost:4318/ingest/v1/traces"

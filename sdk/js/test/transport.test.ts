@@ -103,7 +103,7 @@ describe("Transport", () => {
     await transport.flush(5_000);
     expect(ingest.requests).toEqual([]);
     const refused =
-      `modelsure: ${ingest.url} refused the connection key (HTTP 401). Set MODELSURE_API_KEY to a key from ` +
+      `modelsure: ${ingest.url} refused the ingest key (HTTP 401). Set MODELSURE_API_KEY to a key from ` +
       "'modelsure keys create' (not needed on the machine ModelSure runs on).";
     expect(transport.status()).toEqual({ sent: 0, dropped: 2, queued: 0, lastError: refused });
     expect(warn.mock.calls).toEqual([[refused]]);

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import click
@@ -22,6 +24,13 @@ _HOSTS = {
     "vertex_preview": "Vertex AI preview",
 }
 NO_DATE = "no date yet"
+
+
+def program() -> str:
+    """How to run ModelSure again the way it was started: ``uvx modelsure`` when ``uvx`` started
+    this process (it runs from a throwaway environment in uv's cache), else ``modelsure``.
+    """
+    return "uvx modelsure" if "archive-v0" in Path(sys.prefix).parts else "modelsure"
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +104,7 @@ class AuditReport:
             return None
         ahead = [f for f in self.findings if f.days_left is not None and f.days_left >= 0]
         first = (ahead or self.findings)[0]
-        return f"uvx modelsure migrate --from {first.hit.written} --input {TRACES_HINT}"
+        return f"{program()} migrate --from {first.hit.written} --input {TRACES_HINT}"
 
     def to_json(self) -> dict[str, Any]:
         return {

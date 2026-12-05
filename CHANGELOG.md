@@ -4,6 +4,23 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+
+- `export` no longer adds a second entry when run again, never writes two identical deployments, keeps the provider prefix, `api_key` and the rest of `litellm_params` of the entry it copies, edits a shared model name in place only when every workload calling it moves, and leaves comments, quoting and unrelated entries untouched. Run twice, the second run says the config already has the change.
+- ModelSure's own test calls carry an `x-modelsure-run` header, `user: "modelsure-test"` and, through a LiteLLM proxy, the tag `modelsure-test`; live traffic and imports drop them as "ModelSure's own test call" instead of storing test answers as traffic.
+- Retention counts from when ModelSure received a request, so imported history is no longer deleted at the next clean-up. Text of test cases in a workload's current benchmark is kept while it is current, except at retention 0.
+- A model too slow for a workload's speed limit is never recommended: the answer line says why, `results`, plans, the Home dashboard and `export` rank or leave it out, and `sign-off` refuses it. Speed limits are read when results are shown, so a changed limit applies to runs already made.
+- Prices come from the host that bills a model (the feed, `prices:` or `self_hosting:`), never another host's; through a LiteLLM proxy the model's prefix or `deployments:` names the host, and a closed model costs its maker's list price. An open-weight model on Fireworks is no longer priced at its maker's list price. The `dashscope/` prefix is read as Alibaba's own API.
+- `migrate` without `--input` uses the traffic already stored and each workload's current benchmark, and says so; with nothing stored it stops and says how to import. Every benchmark it builds is reported with the one it replaces.
+- Importing the same requests under another file name, or ones already received live, stores nothing twice, and adds no empty source. LiteLLM logs are no longer mistaken for Langfuse exports, and Langfuse `observations` exports are recognised in every spelling.
+- `results` shows today's speed limits and cost, never the values stored with the run.
+- The app's ingest address names the ingest port (4318) when the app runs on another port.
+- `audit` suggests `modelsure migrate …`, or `uvx modelsure migrate …` only when started through `uvx`.
+- The SDKs' warning about a missing or refused key says "ingest key".
+- Every count in command output is written in the singular or plural as it should be ("1 workload", "2 benchmarks").
+- Every ingest reply, not only OpenTelemetry ones, carries the `X-ModelSure-*` count headers.
+- `run` says when the testing cost leaves out a model's own calls because it has no price.
+
 ## [0.1.0a1] - 2026-12-05
 
 The first public alpha: the engine, the command line, the web app, both SDKs and the deployment files.

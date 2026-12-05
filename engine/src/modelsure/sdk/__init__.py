@@ -129,8 +129,9 @@ def init(
     )
     if settings.api_key is None and not settings.is_local:
         log.warning(
-            "modelsure: no connection key for %s. Set MODELSURE_API_KEY (Traffic → Connect → "
-            "Create a connection key); until then ModelSure will refuse the requests.",
+            "modelsure: no ingest key for %s. Set MODELSURE_API_KEY to a key from 'modelsure keys "
+            "create' (or Traffic → Connect in the app); until then ModelSure will refuse the "
+            "requests.",
             settings.endpoint,
         )
     previous = runtime.install(Runtime(settings, transport))

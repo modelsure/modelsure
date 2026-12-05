@@ -186,3 +186,21 @@ def test_image_generation_is_kept_as_metadata_and_marked(store: Store, settings:
     with store.engine.connect() as conn:
         tags = conn.execute(select(schema.requests.c.tags)).scalar_one()
     assert tags["modelsure.modality"] == "image"
+
+
+@pytest.mark.parametrize("route", ["requests", "litellm", "traces"])
+def test_every_route_replies_with_the_count_headers(
+    client: TestClient, auth: dict[str, str], route: str
+) -> None:
+    calls = make_calls(2)
+    body: Any = {
+        "requests": native_batch(calls),
+        "litellm": litellm_batch(calls),
+        "traces": otlp_batch(calls),
+    }[route]
+    response = client.post(f"/ingest/v1/{route}", json=body, headers=auth)
+    assert response.status_code == 200, response.text
+    assert response.headers["X-ModelSure-Accepted"] == "2"
+    assert response.headers["X-ModelSure-Kept-In-Full"].isdigit()
+    assert response.headers["X-ModelSure-Skipped"].isdigit()
+    assert response.headers["X-ModelSure-Rejected"] == "0"

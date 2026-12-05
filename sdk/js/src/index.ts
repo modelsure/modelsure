@@ -53,8 +53,8 @@ export function init(options: InitOptions = {}): Runtime | undefined {
   const settings = resolve(options);
   if (!settings.apiKey && !settings.isLocal) {
     console.warn(
-      `modelsure: no connection key for ${settings.endpoint}. Set MODELSURE_API_KEY ` +
-        "(Traffic → Connect → Create a connection key); until then ModelSure will refuse the requests.",
+      `modelsure: no ingest key for ${settings.endpoint}. Set MODELSURE_API_KEY to a key from ` +
+        "'modelsure keys create' (or Traffic → Connect in the app); until then ModelSure will refuse the requests.",
     );
   }
   const runtime = new Runtime(settings, options.transport);

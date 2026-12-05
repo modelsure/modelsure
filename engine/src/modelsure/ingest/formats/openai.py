@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from modelsure import own_calls
 from modelsure.ingest.record import (
     RecordError,
     RequestRecord,
@@ -93,4 +94,5 @@ def parse_openai_pair(item: Any) -> RequestRecord:
         external_id=str(item.get("id") or response.get("id") or "") or None,
         workload=item.get("workload") or metadata.get("workload"),
         tags=tags,
+        own_call=own_calls.is_own(item),
     )

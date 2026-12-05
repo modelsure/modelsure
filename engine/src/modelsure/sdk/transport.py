@@ -246,7 +246,7 @@ class Transport:
     def _refusal(self, err: Any) -> str:
         if err.code in (401, 403):
             return (
-                f"modelsure: {self.url} refused the connection key (HTTP {err.code}). Set "
+                f"modelsure: {self.url} refused the ingest key (HTTP {err.code}). Set "
                 "MODELSURE_API_KEY to a key from 'modelsure keys create' (not needed on the "
                 "machine ModelSure runs on)."
             )

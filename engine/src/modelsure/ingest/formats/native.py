@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from modelsure import own_calls
 from modelsure.ingest.record import (
     RecordError,
     RequestRecord,
@@ -73,6 +74,7 @@ def parse_native_item(item: Any) -> RequestRecord:
         metadata_only=metadata_only,
         fingerprint=str(item["fingerprint"]).lower() if item.get("fingerprint") else None,
         edge_sampled=bool(item.get("edge_sampled")),
+        own_call=own_calls.is_own(item),
     )
 
 

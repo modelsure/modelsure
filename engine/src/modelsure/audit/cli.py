@@ -117,7 +117,7 @@ def audit(
     "--input",
     "input_path",
     type=click.Path(path_type=Path),
-    help="A JSONL export of your requests.",
+    help="A JSONL export of your requests. Without it, the traffic already stored is used.",
 )
 @click.option(
     "--source",
@@ -186,16 +186,16 @@ def migrate(
 
     Finds the workloads that run the --from model, builds a benchmark of up to 150 test cases for
     each, suggests models to compare, asks before spending anything, runs them and prints the
-    comparison.
+    comparison. Without --input it uses the traffic already stored (from 'modelsure import' or a
+    live connection) and each workload's current benchmark, and says so before anything runs.
     """
-    if (input_path is None) == (source is None):
-        raise click.ClickException("Give one of --input FILE or --source KIND.")
+    if input_path is not None and source is not None:
+        raise click.ClickException("Give --input FILE or --source KIND, not both.")
     if source is not None:
         raise click.ClickException(
             f"Reading from {source} directly is not in this version yet. Export the requests to "
             "a JSONL file and pass it with --input."
         )
-    assert input_path is not None
     chosen = [m.strip() for m in (to or "").split(",") if m.strip()]
     prices = _prices(price_args)
     # With --json, stdout carries only the JSON; everything for people goes to stderr.
@@ -206,7 +206,11 @@ def migrate(
     try:
         settings = app.settings if app is not None else None
         rules = Rules.from_settings(settings, only=only, host=host)
-        plan = plan_migration(feed, from_model, input_path, to=chosen, rules=rules, prices=prices)
+        plan = plan_migration(
+            feed, from_model, input_path, to=chosen, rules=rules, prices=prices,
+            store=app.store if app is not None and input_path is None else None,
+            org_id=app.org if app is not None else None,
+        )  # fmt: skip
         for line in describe(plan):
             say(line)
         question = cost_line(plan.estimate)

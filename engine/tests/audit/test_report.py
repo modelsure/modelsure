@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 import click
+import pytest
 
 from modelsure.audit.report import AuditReport, build_report
 from modelsure.audit.report import render as styled_render
@@ -78,7 +79,7 @@ def test_the_next_command_targets_the_soonest_model_not_yet_retired(
     project: Path, feed: Feed
 ) -> None:
     report = build_report(scan(project, feed), feed, today=TODAY)
-    assert report.next_command == "uvx modelsure migrate --from o3 --input traces.jsonl"
+    assert report.next_command == "modelsure migrate --from o3 --input traces.jsonl"
 
 
 def test_json_has_the_documented_shape(project: Path, feed: Feed) -> None:
@@ -134,8 +135,7 @@ def test_the_table_is_aligned_and_ends_with_the_next_command(project: Path, feed
     assert re.search(row, text, re.M)
     assert "retires on Vertex AI" in text
     assert text.endswith(
-        "Test replacements on your own traffic:\n"
-        "  uvx modelsure migrate --from o3 --input traces.jsonl"
+        "Test replacements on your own traffic:\n  modelsure migrate --from o3 --input traces.jsonl"
     )
 
 
@@ -154,3 +154,12 @@ def test_an_empty_folder(tmp_path: Path, feed: Feed) -> None:
     assert (
         text == "No known model ids found in 0 files. Checked against the model feed of 2026-12-04."
     )
+
+
+def test_the_hint_runs_modelsure_the_way_it_was_started(monkeypatch: pytest.MonkeyPatch) -> None:
+    from modelsure.audit import report as report_module
+
+    monkeypatch.setattr(report_module.sys, "prefix", "/home/me/project/.venv")
+    assert report_module.program() == "modelsure"
+    monkeypatch.setattr(report_module.sys, "prefix", "/home/me/.cache/uv/archive-v0/AbC123")
+    assert report_module.program() == "uvx modelsure"

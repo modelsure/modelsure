@@ -172,3 +172,45 @@ def test_migrate_exits_1_when_no_comparison_finished(configured: Path, traffic_f
     assert result.exit_code == 1, result.output
     assert "No comparison finished" in result.output
     assert "fake-missing on " in result.output
+
+
+def test_migrate_without_input_needs_stored_traffic(configured: Path) -> None:
+    result = CliRunner().invoke(main, ["migrate", "--from", "fake-base", "--to", "fake-same"])
+    assert result.exit_code == 1
+    assert "No stored traffic uses fake-base (workloads stored: none yet)." in result.output
+    assert "modelsure import FILE" in result.output
+
+
+def test_migrate_without_input_uses_stored_traffic_and_the_current_benchmark(
+    configured: Path, traffic_file: Path
+) -> None:
+    assert _migrate("import", str(traffic_file)).exit_code == 0
+    assert _migrate("bench", "build", "triage-support-tickets").exit_code == 0
+    result = _migrate("migrate", "--from", "fake-base", "--to", "fake-same", "--yes")
+    assert result.exit_code == 0, result.output
+    assert (
+        "No --input given, so this uses the traffic already stored: 300 requests · 3 workloads "
+        "run fake-base" in result.output
+    )
+    assert "triage-support-tickets: uses its current benchmark triage-support-tickets-v1" in (
+        result.output
+    )
+    assert "a first benchmark will be built" in result.output
+    listed = _migrate("bench", "list", "triage-support-tickets").output
+    assert "triage-support-tickets-v2" not in listed
+
+
+def test_migrate_says_when_a_file_replaces_the_current_benchmark(
+    configured: Path, traffic_file: Path
+) -> None:
+    assert _migrate("import", str(traffic_file)).exit_code == 0
+    assert _migrate("bench", "build", "triage-support-tickets").exit_code == 0
+    result = _migrate(
+        "migrate", "--from", "fake-base", "--input", str(traffic_file), "--to", "fake-same",
+        "--yes",
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert (
+        "triage-support-tickets: built triage-support-tickets-v2, which replaces "
+        "triage-support-tickets-v1 as its current benchmark." in result.output
+    )

@@ -100,3 +100,45 @@ def test_malformed_observations_are_named(tmp_path: Path, service: IngestService
     )
     with pytest.raises(ImportFailed, match="'model' is required on a GENERATION observation"):
         import_file(service, DEFAULT_ORG, path)
+
+
+def test_an_observations_export_is_detected_in_any_spelling(tmp_path: Path) -> None:
+    line = json.loads(OBSERVATIONS.read_text(encoding="utf-8").splitlines()[0])
+    # The UI's export of generations: lower-case type, or no type at all; blob storage's
+    # snake_case names; a JSON document of observations.
+    lower = {**line, "type": "generation"}
+    untyped = {k: v for k, v in line.items() if k != "type"}
+    snake = {
+        ("trace_id" if k == "traceId" else "start_time" if k == "startTime" else k): v
+        for k, v in untyped.items()
+    }
+    for index, item in enumerate((lower, untyped, snake)):
+        path = tmp_path / f"observations-{index}.jsonl"
+        path.write_text(json.dumps(item) + "\n", encoding="utf-8")
+        assert detect(path).name == "langfuse", item
+        assert get_importer("langfuse").parse_item(item) is not None
+    document = tmp_path / "observations.json"
+    document.write_text(json.dumps({"observations": [untyped]}), encoding="utf-8")
+    assert detect(document).name == "langfuse"
+
+
+def test_a_litellm_log_with_trace_ids_is_not_taken_for_langfuse(tmp_path: Path) -> None:
+    # A LiteLLM proxy's logging payload also has trace_id, startTime, completionStartTime and
+    # model_parameters, the fields an untyped Langfuse observation is known by.
+    payload = {
+        "id": "chatcmpl-1",
+        "trace_id": "4f1c",
+        "call_type": "acompletion",
+        "custom_llm_provider": "gemini",
+        "model": "gemini-3.6-flash",
+        "model_group": "gemini-3.6-flash",
+        "startTime": 1764800000.0,
+        "completionStartTime": 1764800000.3,
+        "endTime": 1764800001.0,
+        "model_parameters": {"temperature": 0.2},
+        "messages": [{"role": "user", "content": "Where is my refund?"}],
+        "response": {"choices": [{"message": {"role": "assistant", "content": "On its way."}}]},
+    }
+    path = tmp_path / "litellm-logs.jsonl"
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    assert detect(path).name == "litellm"

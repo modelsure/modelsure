@@ -334,6 +334,21 @@ class Store:
                 )
             )
 
+    def workload_model_groups(self, org_id: str) -> dict[str, set[str]]:
+        """The LiteLLM model names (``model_group``) each workload's traffic called."""
+        group = t.requests.c.tags["model_group"].as_string()
+        with self.tx() as conn:
+            rows = conn.execute(
+                select(t.requests.c.workload_id, group)
+                .where(t.requests.c.org_id == org_id, group.is_not(None))
+                .distinct()
+            ).all()
+        out: dict[str, set[str]] = {}
+        for workload_id, name in rows:
+            if name:
+                out.setdefault(str(workload_id), set()).add(str(name))
+        return out
+
     def get_workload(self, org_id: str, workload_id: str) -> Row | None:
         with self.tx() as conn:
             return _row(
@@ -519,6 +534,15 @@ class Store:
             return False
         return True
 
+    def has_request(self, org_id: str, external_id: str) -> bool:
+        """Whether any source of the organisation already sent a request with this id."""
+        r = t.requests.c
+        with self.tx() as conn:
+            found = conn.execute(
+                select(r.id).where(r.org_id == org_id, r.external_id == external_id).limit(1)
+            ).first()
+        return found is not None
+
     def bump_capture_counter(
         self, conn: Connection, org_id: str, workload_id: str, day: str, *, eligible: bool
     ) -> Row:
@@ -638,19 +662,34 @@ class Store:
         return total
 
     def prune_expired_bodies(self, now: datetime | None = None, batch: int = 500) -> int:
-        """Delete request text older than the retention it was stored under, in every org.
+        """Delete request text kept longer than the retention it was stored under, in every org.
 
-        Object stores can do this themselves with lifecycle rules on ``requests/retain-<n>d/``;
-        this does the same for a local folder and is harmless where lifecycle rules exist.
+        Retention counts from when ModelSure received the request, not from the request's own
+        time, so history imported today keeps its text for the whole period. Text of requests
+        frozen into a workload's current benchmark is kept while that benchmark is current.
+
+        Object stores can do this themselves with lifecycle rules on ``requests/retain-<n>d/``
+        (an object's age is also counted from when it was written); this does the same for a
+        local folder and is harmless where lifecycle rules exist.
         """
         now = now or utcnow()
         r = t.requests.c
+        in_current_bench = select(t.cases.c.source_request_id).where(
+            t.cases.c.benchmark_id.in_(
+                select(t.workloads.c.current_bench_id).where(
+                    t.workloads.c.current_bench_id.is_not(None)
+                )
+            ),
+            t.cases.c.source_request_id.is_not(None),
+        )
         total = 0
         for days in RETENTION_STEPS:
             if days == 0:
                 continue
             where = and_(
-                r.blob_ref.like(f"requests/retain-{days}d/%"), r.ts < now - timedelta(days=days)
+                r.blob_ref.like(f"requests/retain-{days}d/%"),
+                r.received_at < now - timedelta(days=days),
+                r.id.not_in(in_current_bench),
             )
             while removed := self._delete_bodies(where, batch):
                 total += removed

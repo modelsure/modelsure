@@ -152,7 +152,11 @@ requests = Table(
     Column("blob_ref", String(512)),
     Column("input_hash", String(64)),
     Column("tags", JSON, nullable=False, default=dict),
+    # When ModelSure received the request; retention counts from here, never from ``ts`` (an
+    # imported log from last year arrives today). Set on every row since schema version 3.
+    Column("received_at", UTCDateTime),
     Index("ix_requests_workload_ts", "org_id", "workload_id", "ts"),
+    Index("ix_requests_org_external", "org_id", "external_id"),
     UniqueConstraint("org_id", "source_id", "external_id", name="uq_requests_external_id"),
 )
 

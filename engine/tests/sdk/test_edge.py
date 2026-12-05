@@ -131,7 +131,7 @@ def test_impossible_settings_say_what_to_do(options: dict[str, object], message:
 def test_a_remote_endpoint_without_a_key_warns(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level("WARNING", logger="modelsure"):
         sdk.init(endpoint="https://ingest.us.modelsure.dev")
-    assert "MODELSURE_API_KEY" in caplog.text
+    assert "no ingest key for" in caplog.text and "MODELSURE_API_KEY" in caplog.text
 
 
 def test_importing_the_sdk_loads_only_the_standard_library() -> None:

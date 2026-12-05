@@ -10,6 +10,7 @@ import math
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
@@ -76,13 +77,29 @@ class Setup:
             "preferences": self.preferences(),
         }  # fmt: skip
 
+    def ingest_base(self) -> str:
+        """Where SDKs and collectors send traffic (``MODELSURE_ENDPOINT``).
+
+        On this machine, and wherever ingest runs as its own process (``MODELSURE_MODE=ingest``),
+        that is the OpenTelemetry port (``server.ingest_port``, 4318), as the docs and the SDKs'
+        default say. Behind a proxy or on Cloud it is the address the app was opened at, which
+        serves ingest too.
+        """
+        base = self.ws.base_url
+        server = self.settings.server
+        parts = urlsplit(base)
+        local = parts.hostname in ("localhost", "127.0.0.1", "::1")
+        if self.cloud and base:
+            return base
+        if not base or local or self.settings.mode is not Mode.ALL:
+            host = parts.hostname or server.host
+            shown = f"[{host}]" if ":" in host else host
+            return f"{parts.scheme or 'http'}://{shown}:{server.ingest_port}"
+        return base
+
     def deployment(self) -> dict[str, Any]:
         base = self.ws.base_url
-        if self.settings.mode is Mode.ALL or not base:
-            ingest = f"{base}/ingest/v1/traces"
-        else:
-            host = self.settings.server.host
-            ingest = f"http://{host}:{self.settings.server.ingest_port}/ingest/v1/traces"
+        ingest = f"{self.ingest_base()}/ingest/v1/traces"
         added = iso(self.ws.org["created_at"])
         endpoints = self.settings.endpoints
         return {

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import yaml
 from fastapi.testclient import TestClient
 
 from modelsure.config import Settings
@@ -107,6 +108,11 @@ def test_import_compare_and_decide(client: TestClient, store: Store, settings: S
 
     diff = send(client, "export-diff", {"planId": "cheapest-safe", "format": "litellm"})
     assert "# was fake-base" in diff and "      model: openai/fake-same" in diff
+    # The block is a model_list LiteLLM accepts: one entry per name, every model with its prefix.
+    block = yaml.safe_load(diff)["model_list"]
+    names = [entry["model_name"] for entry in block]
+    assert len(names) == len(set(names))
+    assert all("/" in entry["litellm_params"]["model"] for entry in block)
     sign_off = send(
         client,
         "record-sign-off",

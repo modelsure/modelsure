@@ -235,7 +235,7 @@ export class Transport {
       return {
         outcome: "rejected",
         reason:
-          `modelsure: ${this.base} refused the connection key (HTTP ${s}). Set MODELSURE_API_KEY to a key from ` +
+          `modelsure: ${this.base} refused the ingest key (HTTP ${s}). Set MODELSURE_API_KEY to a key from ` +
           "'modelsure keys create' (not needed on the machine ModelSure runs on).",
       };
     }

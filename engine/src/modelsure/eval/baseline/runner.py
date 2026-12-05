@@ -56,6 +56,7 @@ def client_for(clients: ClientPool, target: ModelTarget) -> OpenAICompatClient:
         timeout_s=target.timeout_s,
         rpm=target.rpm,
         tpm=target.tpm,
+        gateway=target.gateway,
     )
 
 

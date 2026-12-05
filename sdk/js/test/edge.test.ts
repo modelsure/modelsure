@@ -74,6 +74,7 @@ describe("edge sampling and limits", () => {
   it("warns when a remote endpoint has no key", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     init({ endpoint: "https://ingest.us.modelsure.dev", instrumentClients: false });
+    expect(warn.mock.calls[0]?.[0]).toContain("no ingest key for");
     expect(warn.mock.calls[0]?.[0]).toContain("MODELSURE_API_KEY");
     warn.mockRestore();
   });

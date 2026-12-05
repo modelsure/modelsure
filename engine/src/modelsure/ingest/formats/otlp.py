@@ -22,6 +22,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
+from modelsure import own_calls
 from modelsure.ingest import modality
 from modelsure.ingest.record import (
     Message,
@@ -415,6 +416,7 @@ def parse_span(
         workload=_first(attrs, "modelsure.workload") or join_names(workflow, node),
         tags=tags,
         metadata_only=metadata_only,
+        own_call=own_calls.is_own(attrs),
     )
     modality.classify(record)
     return record

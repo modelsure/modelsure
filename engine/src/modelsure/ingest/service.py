@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 from typing import Any
 
+from modelsure import own_calls
 from modelsure.config import Settings
 from modelsure.ingest import grouping, modality
 from modelsure.ingest.masking import Masker, build_rules
@@ -27,7 +28,7 @@ from modelsure.ingest.sampling import (
 from modelsure.sdk.scrub import Rule
 from modelsure.store import Store
 from modelsure.store.blobs import put_json, request_key
-from modelsure.store.ids import canonical_json, new_id, sha256_hex
+from modelsure.store.ids import canonical_json, new_id, sha256_hex, utcnow
 
 CAPTURE_SETTING = "capture"
 
@@ -149,20 +150,37 @@ class IngestService:
         result = IngestResult()
         if not records:
             return result
-        source_id = self.store.upsert_source(
-            org_id,
-            source_kind,
-            source_name,
-            status="imported" if source_kind == "file" else "connected",
-        )
+        # Created on the first request stored, so a re-import of what is already here, or a batch
+        # of ModelSure's own test calls, leaves no empty source behind.
+        source_id = ""
         policy = self.capture_policy(org_id)
         seen: dict[str, dict[str, Any]] = defaultdict(
             lambda: {"count": 0, "last": None, "model": None, "provider": None, "streaming": False}
         )
         for record in records:
+            if record.own_call:
+                result.skipped[own_calls.SKIP_REASON] += 1
+                continue
+            # An imported file may repeat what another file or a live connection already sent:
+            # the same id (or, without one, the same content) is the same request.
+            if (
+                source_kind == "file"
+                and record.external_id
+                and self.store.has_request(org_id, record.external_id)
+            ):
+                result.duplicates += 1
+                result.skipped[ALREADY_RECEIVED] += 1
+                continue
             result.secrets_masked += mask_record(record, self.mask_rules)
             if record.modality == modality.TEXT:
                 modality.classify(record)
+            if not source_id:
+                source_id = self.store.upsert_source(
+                    org_id,
+                    source_kind,
+                    source_name,
+                    status="imported" if source_kind == "file" else "connected",
+                )
             workload_id = self._workload_for(org_id, source_id, record)
             stored, why_not = self._store_one(
                 org_id, source_id, workload_id, record, policy, share_gate
@@ -204,7 +222,8 @@ class IngestService:
                     else {}
                 ),
             )
-        self.store.count_source_traffic(source_id, result.accepted, result.bodies_kept)
+        if source_id:
+            self.store.count_source_traffic(source_id, result.accepted, result.bodies_kept)
         return result
 
     def _workload_for(self, org_id: str, source_id: str, record: RequestRecord) -> str:
@@ -249,7 +268,7 @@ class IngestService:
             "total_ms": record.total_ms,
             "has_tools": bool(record.tools or record.response_tool_calls),
             "body_status": "metadata", "blob_ref": None, "input_hash": input_hash,
-            "tags": record.tags,
+            "tags": record.tags, "received_at": utcnow(),
         }  # fmt: skip
         evicted_ref: str | None = None
         with self.store.tx() as conn:

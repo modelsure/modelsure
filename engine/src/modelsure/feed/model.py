@@ -219,12 +219,19 @@ class Feed:
         return Resolution(name, None, spelling.host, tuple(index.suggest(spelling)), spelling.hint)
 
     def price(
-        self, model_id: str, on: dt.date | None = None, *, host: str | None = None
+        self,
+        model_id: str,
+        on: dt.date | None = None,
+        *,
+        host: str | None = None,
+        strict: bool = False,
     ) -> Price | None:
         """The list price of `model_id` (any spelling `find` accepts) on day `on`, default today.
 
         `host` picks that host's price when the feed has one (`bedrock`, `vertex`, `openrouter`,
-        …); without it, or when the feed has none for that host, the main list price is used.
+        …); without it the main list price is used. When the feed has none for that host, the main
+        list price is used too, unless `strict`: then the answer is None, because one host's
+        price says nothing about another's.
         A model on your own servers (`self_hosted`) has no list price: the answer is None.
         Dated price changes on that host apply, so asking about 2027-01-02 returns the new
         gemini-3.6-flash price. Use this for cost estimates; a team's own negotiated prices
@@ -238,6 +245,8 @@ class Feed:
         on = on or dt.date.today()
         current = model.prices
         hosted = next((h for h in current.hosted if h.host == host), None)
+        if strict and host is not None and hosted is None and host != current.host:
+            return None
         if hosted is not None and host != current.host:
             current = Price(
                 input_per_m=hosted.input_per_m,
