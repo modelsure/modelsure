@@ -4,11 +4,19 @@ ModelSure tells you whether a cheaper or newer model is safe to switch to, using
 
 It only ever receives copies of your traffic, so it is never in your request path. It runs on your laptop, on one machine with Docker, or on Kubernetes, including with no internet at all.
 
-> Status: early alpha (`0.1.0a1`), licensed under [Apache-2.0](LICENSE). Install from source for now: `modelsure` on PyPI is still an old placeholder until 0.1.0a1 is published.
+> Status: early alpha (`0.1.0a1`), licensed under [Apache-2.0](LICENSE).
 
 ## Quick start
 
-You need [uv](https://docs.astral.sh/uv/), Node 24 and pnpm 10 (`corepack enable` provides pnpm). From a terminal:
+With [uv](https://docs.astral.sh/uv/) installed, one line runs the app on demo data at http://localhost:4100:
+
+```bash
+uvx modelsure demo
+```
+
+The demo needs no keys and sends nothing anywhere. Press Ctrl-C to stop it. The rest of this page writes commands as `uv run modelsure …` from a clone; with the published package, use `uvx modelsure …` instead.
+
+To run from source you also need Node 24 and pnpm 10 (`corepack enable` provides pnpm):
 
 ```bash
 git clone https://github.com/modelsure/modelsure.git && cd modelsure
@@ -16,10 +24,6 @@ pnpm install && node scripts/build-app.mjs     # build the web app into the Pyth
 cd engine && uv sync --all-extras
 uv run modelsure demo                          # the app on demo data at http://localhost:4100
 ```
-
-The demo needs no keys and sends nothing anywhere. Press Ctrl-C to stop it.
-
-> Once 0.1.0a1 is on PyPI, all of the above becomes one line: `uvx modelsure demo`.
 
 ## Start from your LiteLLM logs
 

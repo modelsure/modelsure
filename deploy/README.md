@@ -6,7 +6,7 @@ ModelSure runs anywhere a container or Python runs: a laptop, one virtual machin
 
 | Where | How | Database | Request text and benchmarks |
 | --- | --- | --- | --- |
-| Your laptop | [From source](#laptop) | SQLite (automatic) | a folder (automatic) |
+| Your laptop | [`uvx modelsure`](#laptop) | SQLite (automatic) | a folder (automatic) |
 | One machine, for a team | [Docker Compose](#one-machine-docker-compose) | SQLite on a volume | the same volume |
 | One machine, production shape | [Compose with Postgres](#production-shape-on-one-machine) | Postgres | an S3-compatible bucket |
 | Kubernetes, small | [Helm, `mode: all`](#kubernetes-helm) | SQLite on a PersistentVolume | the same volume |
@@ -24,7 +24,13 @@ One image runs every role. `MODELSURE_MODE` picks it: `all` (app, API, ingest an
 
 ## Laptop
 
-From a clone of this repository, with uv, Node 24 and pnpm 10:
+With [uv](https://docs.astral.sh/uv/) installed:
+
+```bash
+uvx modelsure serve                            # app and API on http://localhost:4000, ingest on :4318
+```
+
+Or from a clone of this repository, with uv, Node 24 and pnpm 10:
 
 ```bash
 pnpm install && node scripts/build-app.mjs     # build the web app into the Python package, once
@@ -32,7 +38,7 @@ cd engine && uv sync --all-extras
 uv run modelsure serve                         # app and API on http://localhost:4000, ingest on :4318
 ```
 
-Once 0.1.0a1 is on PyPI this is `uvx modelsure serve`, with nothing to clone. Data lives in `~/.modelsure`, and `modelsure.yaml` is read from the folder you start in.
+Data lives in `~/.modelsure`, and `modelsure.yaml` is read from the folder you start in.
 
 ## One machine: Docker Compose
 
