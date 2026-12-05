@@ -39,7 +39,13 @@ fail() { printf '    FAIL %s\n' "$*" >&2; exit 1; }
 k() { "$KUBECTL" "$@"; }
 
 cleanup() {
-  [[ -n $PF_PID ]] && kill "$PF_PID" 2>/dev/null || true
+  # Stop the previous forward and wait until it has let go of the port, or the next request
+  # could still reach the service it pointed at.
+  if [[ -n $PF_PID ]]; then
+    kill "$PF_PID" 2>/dev/null || true
+    wait "$PF_PID" 2>/dev/null || true
+    PF_PID=""
+  fi
   if [[ ${KEEP:-0} == 1 ]]; then
     echo "KEEP=1: cluster $CLUSTER and registry $REGISTRY left running (KUBECONFIG=$KUBECONFIG)."
     return
@@ -59,8 +65,16 @@ batch() {
 }
 
 port_forward() { # port_forward <namespace> <service> <port>
-  [[ -n $PF_PID ]] && kill "$PF_PID" 2>/dev/null || true
-  k -n "$1" port-forward "service/$2" "$LOCAL_PORT:$3" >"$WORK/pf.log" 2>&1 &
+  # Stop the previous forward and wait until it has let go of the port, or the next request
+  # could still reach the service it pointed at.
+  if [[ -n $PF_PID ]]; then
+    kill "$PF_PID" 2>/dev/null || true
+    wait "$PF_PID" 2>/dev/null || true
+    PF_PID=""
+  fi
+  # Call kubectl itself, not the k function: a function in the background runs in a subshell,
+  # and killing that would leave kubectl holding the port.
+  "$KUBECTL" -n "$1" port-forward "service/$2" "$LOCAL_PORT:$3" >"$WORK/pf.log" 2>&1 &
   PF_PID=$!
   for _ in $(seq 30); do
     curl -fsS "http://127.0.0.1:$LOCAL_PORT/healthz" >/dev/null 2>&1 && return
@@ -151,10 +165,9 @@ step "Air-gapped style install: private registry, packaged chart, Postgres, obje
 docker tag "$IMAGE" "127.0.0.1:$REGISTRY_PORT/modelsure/modelsure:e2e"
 docker push -q "127.0.0.1:$REGISTRY_PORT/modelsure/modelsure:e2e" >/dev/null
 pass "pushed the image to the private registry"
-for dependency in postgres:18.7 chrislusf/seaweedfs:3.97; do
-  docker image inspect "$dependency" >/dev/null 2>&1 || docker pull -q "$dependency" >/dev/null
-  "$KIND" load docker-image "$dependency" --name "$CLUSTER" >/dev/null
-done
+# Postgres and the object store stand in for services the site already runs, so the node pulls
+# their images itself. (`kind load` cannot import multi-platform images from Docker's containerd
+# image store.) Only ModelSure comes from the private registry, which is what is under test.
 "$HELM" package "$CHART" -d "$WORK" >/dev/null
 package=$(ls "$WORK"/modelsure-*.tgz)
 pass "packaged $(basename "$package")"
