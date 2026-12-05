@@ -122,9 +122,19 @@ services:
     entrypoint: ["python", "-c"]
     command:
       - |
-        import boto3
+        import time, boto3, botocore.exceptions
         s3 = boto3.client("s3")
-        if "modelsure" not in [b["Name"] for b in s3.list_buckets().get("Buckets", [])]:
+        for attempt in range(30):  # the store's S3 port opens a moment after it reports healthy
+            try:
+                names = [b["Name"] for b in s3.list_buckets().get("Buckets", [])]
+                break
+            except botocore.exceptions.ClientError:
+                raise  # wrong keys: say so at once
+            except botocore.exceptions.BotoCoreError:
+                time.sleep(1)
+        else:
+            raise SystemExit("The object store did not answer on its S3 port within 30 seconds.")
+        if "modelsure" not in names:
             s3.create_bucket(Bucket="modelsure")
         print("Bucket 'modelsure' is ready.")
     depends_on:
