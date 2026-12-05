@@ -134,7 +134,7 @@ export default function Gallery() {
         </div>
         <SegmentedControl items={[{ label: 'Verdicts', href: '/matrix' }, { label: 'Cost', href: '/matrix/cost' }, { label: 'Watch', href: '/matrix/watch' }]} current={0} label="Example" />
         <ProgressLine done={148} total={150} />
-        <CodeBlock title="terminal" code={'$ modelsure run --contenders gpt-5-mini\n# estimate first\n-      model: a\n+      model: b'} />
+        <CodeBlock title="terminal" code={'$ modelsure run support-triage --model gpt-5-mini\n# the config change\n-      model: a\n+      model: b'} />
         <Dialog open={open} onClose={() => setOpen(false)} title="Dialog"><p>Esc closes; focus returns to the opener.</p></Dialog>
       </section>
 

@@ -2,3 +2,10 @@ ModelSure
 Copyright 2026 ModelSure
 
 This product includes software developed by the ModelSure contributors.
+
+The web app, and the Python package and container image that include it, bundle the Inter and
+JetBrains Mono typefaces (via the @fontsource-variable packages), licensed under the SIL Open Font
+License 1.1 (https://openfontlicense.org).
+
+The model feed data bundled in the Python package comes from https://github.com/modelsure/model-feed
+and is licensed under Creative Commons Attribution 4.0 (CC BY 4.0).

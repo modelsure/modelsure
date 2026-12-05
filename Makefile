@@ -4,13 +4,21 @@ SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := help
 
-VERSION   := $(shell sed -n 's/^version = "\(.*\)"/\1/p' engine/pyproject.toml)
-IMAGE     ?= modelsure:dev
-PLATFORMS ?= linux/amd64,linux/arm64
-CHART     := deploy/helm/modelsure
-HELM        ?= helm
-KUBECONFORM ?= kubeconform
-CRD_SCHEMAS := https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
+VERSION       := $(shell sed -n 's/^version = "\(.*\)"/\1/p' engine/pyproject.toml)
+CHART         := deploy/helm/modelsure
+CHART_VERSION := $(shell sed -n 's/^version: //p' $(CHART)/Chart.yaml)
+IMAGE         ?= modelsure:dev
+PLATFORMS     ?= linux/amd64,linux/arm64
+HELM          ?= helm
+KUBECONFORM   ?= kubeconform
+CRD_SCHEMAS   := https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
+
+# The offline Python install (make wheelhouse): Linux wheels for these CPUs and Python versions,
+# with these extras. The wheels need glibc 2.28 or newer (RHEL 8, Debian 10, Ubuntu 20.04).
+WHEEL_ARCHES    ?= x86_64 aarch64
+WHEEL_PYTHONS   ?= 3.11 3.12 3.13
+WHEEL_EXTRAS    ?= postgres s3
+WHEELHOUSE      := dist/airgap/wheelhouse
 
 # Without buildx, `docker build` refuses to run with BuildKit on; the Dockerfile works either way.
 DOCKER_BUILD := $(if $(shell docker buildx version 2>/dev/null),docker buildx build --load,DOCKER_BUILDKIT=0 docker build)
@@ -24,13 +32,16 @@ install: ## Install the engine and the JavaScript workspace
 	cd engine && uv sync --all-extras
 	pnpm install --frozen-lockfile
 
+.PHONY: check
+check: lint test ## Everything CI checks in the code: lint, then every test suite
+
 .PHONY: lint
 lint: ## Lint and type-check everything
 	cd engine && uv run ruff check . && uv run ruff format --check . && uv run mypy
 	pnpm lint && pnpm typecheck
 
 .PHONY: test
-test: ## Run every test suite
+test: ## Run every test suite, the fixture checks and the contract schema check
 	cd engine && uv run pytest
 	pnpm test
 
@@ -41,6 +52,21 @@ app: ## Build the web app into the Python package
 .PHONY: dist
 dist: app ## Build the Python wheel and sdist, with the web app inside, into engine/dist
 	cd engine && rm -rf dist && uv build
+
+.PHONY: wheelhouse
+wheelhouse: dist ## Linux wheels for a Python install with no internet, into dist/airgap/wheelhouse
+	rm -rf $(WHEELHOUSE) && mkdir -p $(WHEELHOUSE)
+	cd engine && uv export --frozen --no-dev --no-emit-project --no-hashes --quiet \
+	  $(addprefix --extra ,$(WHEEL_EXTRAS)) --output-file ../$(WHEELHOUSE)/requirements.txt
+	@for python in $(WHEEL_PYTHONS); do for arch in $(WHEEL_ARCHES); do \
+	  echo "--- Python $$python, Linux $$arch"; \
+	  uvx pip download --quiet --disable-pip-version-check --only-binary=:all: \
+	    --implementation cp --python-version $$python --platform manylinux_2_28_$$arch \
+	    --platform manylinux_2_17_$$arch --platform manylinux2014_$$arch \
+	    --requirement $(WHEELHOUSE)/requirements.txt --dest $(WHEELHOUSE) || exit 1; \
+	done; done
+	cp engine/dist/modelsure-$(VERSION)-py3-none-any.whl $(WHEELHOUSE)/
+	@echo "$$(ls $(WHEELHOUSE)/*.whl | wc -l | tr -d ' ') wheels ($$(du -sh $(WHEELHOUSE) | cut -f1)) in $(WHEELHOUSE)"
 
 .PHONY: image
 image: ## Build the container image for this machine (IMAGE=modelsure:dev)
@@ -68,11 +94,13 @@ chart-package: ## Package the Helm chart into dist/
 	mkdir -p dist && $(HELM) package $(CHART) -d dist
 
 .PHONY: airgap-bundle
-airgap-bundle: image chart-package ## Save the image and chart into dist/airgap for an offline install
-	mkdir -p dist/airgap
+airgap-bundle: image chart-package wheelhouse ## Image, chart, examples and wheels in dist/airgap, for an offline install
+	mkdir -p dist/airgap/examples
 	docker save $(IMAGE) | gzip > dist/airgap/modelsure-image.tar.gz
-	cp dist/modelsure-*.tgz $(CHART)/values-onprem.yaml dist/airgap/
-	cd dist/airgap && shasum -a 256 * > SHA256SUMS && ls -lh
+	cp dist/modelsure-$(CHART_VERSION).tgz $(CHART)/values-onprem.yaml dist/airgap/
+	cp deploy/helm/examples/*.yaml dist/airgap/examples/
+	cd dist/airgap && rm -f SHA256SUMS && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS
+	@ls -lh dist/airgap
 
 .PHONY: demo-site
 demo-site: ## Build the static demo (fixture data, no server) into dist/demo-site

@@ -18,7 +18,7 @@ services:
       context: ../..
     restart: unless-stopped
     # Every line of .env reaches the container, so any setting from engine/README.md
-    # (MODELSURE_INGEST__RETENTION_DAYS, OPENAI_API_KEY, ...) can be set there.
+    # (MODELSURE_INGEST__RETENTION_DAYS, LITELLM_API_KEY, ...) can be set there.
     env_file:
       - path: .env
         required: false

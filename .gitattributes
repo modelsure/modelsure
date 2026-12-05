@@ -1,0 +1,20 @@
+# Line endings: LF in the repository and in checkouts, so shell scripts and the Dockerfile work everywhere.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.gz binary
+*.whl binary
+*.tgz binary
+
+# Byte-exact files: the signed model feed (its signature covers the exact bytes) and a CSV fixture
+# that keeps the CRLF line endings real exports have.
+engine/src/modelsure/feed/data/* -text
+engine/tests/fixtures/importers/azure_apim/*.csv -text
+
+# Generated files: collapsed in diffs on GitHub, left out of language statistics.
+pnpm-lock.yaml                         linguist-generated=true
+engine/uv.lock                         linguist-generated=true
+engine/tests/api/contract.schema.json  linguist-generated=true
+fixtures/data/*.json                   linguist-generated=true

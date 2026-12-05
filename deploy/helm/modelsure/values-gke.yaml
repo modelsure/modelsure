@@ -1,17 +1,25 @@
-# Google Kubernetes Engine: Cloud SQL for Postgres, Cloud Storage, Workload Identity, and a
-# Google-managed certificate on the GKE Ingress. Replace every PROJECT, REGION and example.com.
+# Google Kubernetes Engine (Autopilot or Standard): Cloud SQL for PostgreSQL over private IP,
+# Cloud Storage through Workload Identity, and a GKE Ingress with a Google-managed certificate.
+# deploy/README.md, "GKE with Helm, step by step", creates everything this file names.
+#
+# Replace PROJECT, REGION and modelsure.example.com everywhere, for example:
+#   sed -i.bak -e "s/PROJECT/$PROJECT/g" -e "s/REGION/$REGION/g" -e "s/modelsure.example.com/$HOST/g" my-values.yaml
 #
 # Before installing (once):
 #   - a Cloud SQL Postgres instance with private IP, a `modelsure` database and user
 #   - a bucket gs://PROJECT-modelsure
 #   - a Google service account modelsure@PROJECT.iam.gserviceaccount.com with
 #     roles/storage.objectUser on the bucket, bound to this chart's Kubernetes service account
-#     with roles/iam.workloadIdentityUser
-#   - a Secret with the database URL:
-#       kubectl create secret generic modelsure-db \
-#         --from-literal=database-url='postgresql://modelsure:PASSWORD@10.0.0.3:5432/modelsure?sslmode=require'
+#     (named after the release: `modelsure`) with roles/iam.workloadIdentityUser
+#   - Secrets in the release namespace: modelsure-db (database-url) and litellm (master-key)
 #   - a global static IP named modelsure-ip and a DNS record for modelsure.example.com
 mode: split
+
+# The image in your Artifact Registry. Once ModelSure publishes images, delete this block to pull
+# ghcr.io/modelsure/modelsure instead.
+image:
+  registry: REGION-docker.pkg.dev
+  repository: PROJECT/modelsure/modelsure
 
 database:
   type: postgres
@@ -25,6 +33,18 @@ serviceAccount:
     iam.gke.io/gcp-service-account: modelsure@PROJECT.iam.gserviceaccount.com
 
 region: REGION
+
+# Where comparisons call models: your LiteLLM proxy. Its key comes from the `litellm` Secret.
+config:
+  endpoints:
+    - name: litellm
+      base_url: http://litellm.litellm.svc.cluster.local:4000/v1
+      kind: litellm
+      api_key_env: LITELLM_API_KEY
+
+extraEnv:
+  - name: LITELLM_API_KEY
+    valueFrom: {secretKeyRef: {name: litellm, key: master-key}}
 
 api:
   autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 6}
@@ -68,12 +88,15 @@ extraObjects:
 #   parentRefs: [{name: external-https, namespace: gateway-infra}]
 #   hostnames: [modelsure.example.com]
 
-# Connecting through the Cloud SQL Auth Proxy instead of private IP: run it as a native sidecar
-# and use postgresql://modelsure:PASSWORD@127.0.0.1:5432/modelsure as the database URL.
+# Connecting through the Cloud SQL Auth Proxy instead of private IP: give the Google service
+# account roles/cloudsql.client, run the proxy as a native sidecar (the chart adds it to every pod
+# and to the upgrade Job), and use
+# postgresql://modelsure:PASSWORD@127.0.0.1:5432/modelsure?sslmode=disable as the database URL
+# (the proxy encrypts the connection itself).
 # extraInitContainers:
 #   - name: cloud-sql-proxy
 #     image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.18.2
 #     restartPolicy: Always
-#     args: ["--private-ip", "--structured-logs", "--port=5432", "PROJECT:REGION:INSTANCE"]
+#     args: ["--private-ip", "--structured-logs", "--port=5432", "PROJECT:REGION:modelsure"]
 #     securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 #     resources: {requests: {cpu: 50m, memory: 64Mi}}

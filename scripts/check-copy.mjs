@@ -1,19 +1,16 @@
 #!/usr/bin/env node
-// Copy check for the built site (web/out) and app (app/dist). Plan §7, docs/12 §10.3.
-// Fails on: banned words, emoji, "!" in visible text, a hyphen-minus used as a minus sign before a
-// figure, and any http(s) URL in src/href of script, link or img (or a CSS font url) other than
-// modelsure.dev and github.com/modelsure. Exception: "score" is allowed under /docs/statistics/.
-// Plain language (docs/12 §10.3): the site's prose outside /docs/, and the plain-first docs pages
-// (PLAIN_DOCS), may not use the retired words or the method words. Elements marked data-detail
-// ("Show the numbers") and code are left out of that check.
-// Usage: node scripts/check-copy.mjs [dir ...]   (default: web/out app/dist)
+// Copy check for the built app (app/dist), run by `pnpm build`. Fails on: banned words, emoji, "!" in visible text,
+// a hyphen-minus used as a minus sign before a figure, and any http(s) URL in src/href of script, link or img (or a
+// CSS font url) other than modelsure.dev and github.com/modelsure. Plain-language wording in the app's source is
+// checked separately by scripts/check-plain.mjs, as part of `pnpm test`.
+// Usage: node scripts/check-copy.mjs [dir ...]   (default: app/dist)
 
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const targets = (process.argv.slice(2).length ? process.argv.slice(2) : ["web/out", "app/dist"]).map((d) =>
+const targets = (process.argv.slice(2).length ? process.argv.slice(2) : ["app/dist"]).map((d) =>
   path.resolve(root, d),
 );
 
@@ -36,49 +33,6 @@ const BANNED = [
   "coming soon",
   "lorem",
 ];
-
-/** docs/12 §10.3, case-insensitive, whole word. Retired words, then method words. */
-const PLAIN_NEVER = [
-  "baseline", "contenders?", "candidates?", "bench", "margin", "intervals?", "noise floor", "judge only", "judge-only",
-  "step-level", "single-call", "strata", "stratum", "least bad", "eval budget", "drift", "drifting", "freshness",
-  "verdicts?", "matrix", "cells?", "snapshot", "labels?", "labelled", "labelling", "rubrics?", "curation", "curate",
-  "sign-off", "signed off", "bodies", "fingerprint", "replay", "n=\\d+", "private beta", "request access",
-];
-const PLAIN_METHOD = [
-  "FDR", "false discovery", "Benjamini", "Hochberg", "calibration", "calibrated", "non-inferior", "non-inferiority",
-  "p-value", "Wilson", "Jensen", "divergence", "bits", "confidence", "\\d+(\\.\\d+)?% (interval|level)",
-];
-const PLAIN_RE = [...PLAIN_NEVER, ...PLAIN_METHOD].map(
-  (w) => [w, new RegExp(`(^|[^\\p{L}\\p{N}_-])(${w})(?=$|[^\\p{L}\\p{N}_-])`, "iu")],
-);
-
-/** Plain-first docs pages (docs/12 §9), checked like the site. */
-const PLAIN_DOCS = [
-  "quickstart", "cloud/quickstart", "try-with-a-file", "understanding-results", "concepts/home", "concepts/verdicts",
-  "how-it-works", "deployment-modes", "cloud/overview",
-].map((slug) => `/docs/${slug}/index.html`);
-
-/** Removes every element carrying a data-detail attribute, with its content (nested same-name tags counted). */
-function withoutDetail(html) {
-  let out = html;
-  for (;;) {
-    const open = /<([a-z][a-z0-9-]*)\b[^>]*\sdata-detail(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?[^>]*>/i.exec(out);
-    if (!open) return out;
-    const tag = open[1].toLowerCase();
-    const re = new RegExp(`<(/?)${tag}\\b[^>]*>`, "gi");
-    re.lastIndex = open.index + open[0].length;
-    let depth = 1;
-    let end = out.length;
-    for (let m; (m = re.exec(out)); ) {
-      depth += m[1] ? -1 : 1;
-      if (depth === 0) {
-        end = m.index + m[0].length;
-        break;
-      }
-    }
-    out = out.slice(0, open.index) + " " + out.slice(end);
-  }
-}
 
 const ALLOWED_HOSTS = [/^https?:\/\/(www\.)?modelsure\.dev(\/|$)/i, /^https?:\/\/github\.com\/modelsure(\/|$)/i];
 
@@ -125,23 +79,11 @@ for (const dir of targets) {
   }
   for (const file of all) {
     const rel = path.relative(root, file);
-    const url = "/" + path.relative(dir, file).replace(/\\/g, "/");
     if (file.endsWith(".html")) {
       files++;
       const html = fs.readFileSync(file, "utf8");
       const { prose, all: text } = visibleText(html);
-      const statistics = url.startsWith("/docs/statistics/");
-      const plainPage = path.basename(dir) === "out" && (!url.startsWith("/docs/") || PLAIN_DOCS.includes(url));
-      if (plainPage) {
-        const plainProse = visibleText(withoutDetail(html)).prose;
-        for (const [word, re] of PLAIN_RE) {
-          const m = re.exec(plainProse);
-          if (m) problems.push(`${rel}: plain language: "${m[2]}" (${word}) in "${context(plainProse, m.index)}"`);
-        }
-      }
-
       for (const word of BANNED) {
-        if (word === "score" && statistics) continue;
         const re = new RegExp(`(^|[^\\p{L}\\p{N}_-])${word.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}(?=$|[^\\p{L}\\p{N}_])`, "iu");
         const m = re.exec(text);
         if (m) problems.push(`${rel}: banned word "${word}" in "${context(text, m.index)}"`);

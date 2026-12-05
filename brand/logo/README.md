@@ -11,7 +11,7 @@
 | Retired | `mark.svg`, `favicon.svg` | The old `ms` mark. Kept only until the app and site point at `symbol/`; don't use it in anything new. |
 | Social | `og.svg` | 1200×630 card with the line "Your own benchmark, built from your own traffic." Export it to PNG for platforms that need one. |
 
-`sheet.html` shows the whole system. `archive/` keeps the earlier directions A to G, unused.
+`sheet.html` shows the whole system. Earlier directions are in the git history.
 
 ## Construction
 - Outlined from Geist (SIL OFL). Geist appears only inside these drawings; the UI typefaces stay Inter and JetBrains Mono.

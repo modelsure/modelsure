@@ -1,4 +1,5 @@
-// Flat config for the whole workspace: typescript-eslint, react-hooks, jsx-a11y (recommended, as errors).
+// One flat config for the app, the JavaScript SDK and the scripts: typescript-eslint, react-hooks and jsx-a11y
+// (recommended, as errors).
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 import reactHooks from "eslint-plugin-react-hooks";
@@ -22,18 +23,9 @@ export default tseslint.config(
   {
     ignores: [
       "**/node_modules/**",
-      "**/.next/**",
-      "**/out/**",
       "**/dist/**",
-      "**/next-env.d.ts",
       "brand/**",
-      "docs/**",
       "fixtures/**",
-      "intern-notes/**",
-      "modelsure/**",
-      "modelsure-js/**",
-      "app/eslint.config.js",
-      ".backup/**",
       "engine/.venv/**",
       "engine/src/modelsure/api/static/**",
     ],
@@ -46,8 +38,7 @@ export default tseslint.config(
   {
     files: ["**/*.{ts,tsx}"],
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
-    // react-refresh is checked by app/eslint.config.js; named here (as a no-op) so its disable comments resolve.
-    plugins: { "react-hooks": reactHooks, "jsx-a11y": jsxA11y, "react-refresh": { rules: { "only-export-components": { create: () => ({}) } } } },
+    plugins: { "react-hooks": reactHooks, "jsx-a11y": jsxA11y },
     languageOptions: {
       parserOptions: { ecmaFeatures: { jsx: true } },
     },

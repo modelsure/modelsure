@@ -1,5 +1,4 @@
 // The provider and its hooks belong together; Fast Refresh reloads this file in full, which is fine for a context.
-/* eslint-disable react-refresh/only-export-components */
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import type { DeploymentMode, Role } from '@fixtures/types';

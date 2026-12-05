@@ -2,6 +2,8 @@
 
 Runs ModelSure on Kubernetes: GKE, EKS, AKS, or your own cluster, including air-gapped ones. One pod with SQLite for a small team, or separate api, ingest and worker Deployments on Postgres and an object store for production.
 
+> Status: rendered and schema-checked for every example values file (`make chart-lint`), and `make helm-e2e` installs it on a local kind cluster (needs Docker; not run since the latest changes). A first real install on GKE, EKS or AKS is still pending: if you do one, please say how it went in an issue.
+
 ## Install
 
 ```bash
@@ -37,7 +39,7 @@ Each file says what to create before installing. Copy it, replace the placeholde
 | HorizontalPodAutoscalers for api and ingest | `*.autoscaling.enabled` |
 | PodDisruptionBudgets | `mode: split` |
 | Job running `modelsure db upgrade` before each upgrade | Postgres |
-| ConfigMap, Secret (admin token, database URL, S3 keys), ServiceAccount | always |
+| ConfigMaps (settings, and `modelsure.yaml` built from `config:`), Secret (admin token, database URL, S3 keys), ServiceAccount | always |
 | ExternalSecret | `externalSecret.enabled` |
 | NetworkPolicies | `networkPolicy.enabled` |
 
@@ -49,13 +51,15 @@ Three ways, which can be mixed:
 
 - **Let the chart hold them.** Set `database.url` or `blobStore.s3.accessKeyId`; leave `adminToken.value` empty and a token is generated once and kept across upgrades.
 - **Your own Secret.** Set `adminToken.existingSecret`, `database.existingSecret` or `blobStore.s3.existingSecret` (keys `admin-token`, `database-url`, `aws-access-key-id`, `aws-secret-access-key`, all renameable).
-- **External Secrets Operator.** Set `externalSecret.enabled` with a `secretStoreRef` and the keys to fetch; it writes `<release>-external`, which you name in the `existingSecret` fields.
+- **External Secrets Operator.** Set `externalSecret.enabled` with a `secretStoreRef` and the keys to fetch; it writes `<fullname>-external` (`modelsure-external` for a release named `modelsure`), which you name in the `existingSecret` fields.
 
-Model provider keys go in a Secret of your own, passed with `extraEnvFrom`, and are named by `api_key_env` in `config`.
+Where to call models, and the AI judge, go under `config:` (the same keys as `modelsure.yaml`; [`values-gke.yaml`](values-gke.yaml) and [`values-onprem.yaml`](values-onprem.yaml) show a LiteLLM proxy and a vLLM server). Their keys go in a Secret of your own, passed with `extraEnv` (one key) or `extraEnvFrom` (all of them), under the variable names `api_key_env` gives.
 
 ## Upgrades
 
 `helm upgrade` runs `modelsure db upgrade` as a pre-upgrade Job when the database is Postgres, then rolls the pods. With SQLite the single pod upgrades its own database on start. Migrations only move forward: take a database backup first (see [`deploy/README.md`](../../README.md#upgrades-and-backups)).
+
+A step-by-step GKE install, and installs with no internet access, are in [`deploy/README.md`](../../README.md).
 
 ## Develop
 

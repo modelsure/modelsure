@@ -1,18 +1,20 @@
 # ModelSure engine
 
-ModelSure tells you whether a cheaper or newer model is safe to switch to, using your own production traffic as the test. This folder is the Python package: it receives traffic, groups it into workloads, freezes benchmarks from it, runs candidate models against them and gives a plain answer — switch, don't switch, or not enough evidence yet.
+ModelSure tells you whether a cheaper or newer model is safe to switch to, using your own production traffic as the test. This folder is the Python package: it receives traffic, groups it into workloads, freezes benchmarks from it, runs candidate models against them and gives a plain answer: switch, don't switch, or not enough evidence yet.
 
 > Status: early alpha (`0.1.0a1`). Licensed under Apache-2.0.
 
 ## Quick start
 
-You need [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer.
+You need [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. From the repository root:
 
 ```bash
 cd engine
-uv sync                                   # install the package and its tools
+uv sync --all-extras                      # the package, every extra and the development tools
 uv run modelsure --help                   # every command, in one list
 ```
+
+The commands below work as they are. The web app that `modelsure serve` and `modelsure demo` show is built separately, once, from the repository root: `pnpm install && node scripts/build-app.mjs` (the [root README](../README.md#quick-start) has the details).
 
 Bring in past traffic. `modelsure import` takes a file, a folder, a glob (`'logs/*.jsonl.gz'`) or a bucket prefix (`s3://bucket/litellm/`, `gs://bucket/logs/`, with the `s3` or `gcs` extra), reads JSON, JSON Lines and CSV (gzipped or not) and works out the format itself. Formats: `native`, `openai`, `litellm` (bucket and `generic_api` logs), `litellm-spend-logs` (a `LiteLLM_SpendLogs` export), `bedrock` (model invocation logs), and in beta `azure-apim`, `vertex`, `langfuse` and `langsmith`; `--format` picks one. Importing the same file twice stores nothing new, and an import that keeps nothing testable exits with status 1 and says why:
 
@@ -58,7 +60,7 @@ uv run modelsure keys create --name my-service
 uv run modelsure serve                    # app and API on :4000, ingest on :4000 and :4318
 ```
 
-Send requests to `/ingest/v1/requests` (the ModelSure SDKs do this for you), OpenTelemetry traces to `/ingest/v1/traces` (also answered at `/v1/traces` and `/otlp/v1/traces`, so an OTLP/HTTP exporter pointed at `http://localhost:4318` works unchanged; JSON or protobuf, gzip is fine), or LiteLLM logs to `/ingest/v1/litellm`. Every answer says what happened: `accepted`, `kept_in_full`, `skipped` with a reason for each, also as `X-ModelSure-Accepted`, `X-ModelSure-Kept-In-Full` and `X-ModelSure-Skipped` headers. When self-hosted, requests from the same machine need no key (`ingest.allow_keyless_localhost: false` turns this off); Cloud always needs one.
+Send requests to `/ingest/v1/requests` (the ModelSure SDKs do this for you), OpenTelemetry traces to `/ingest/v1/traces` (also answered at `/v1/traces` and `/otlp/v1/traces`, so an OTLP/HTTP exporter pointed at `http://localhost:4318` works unchanged; JSON or protobuf, gzip is fine), or LiteLLM logs to `/ingest/v1/litellm`. Every answer says what happened in its JSON body: `accepted`, `kept_in_full`, `skipped` with a reason for each. OpenTelemetry replies must keep the OTLP body, so they carry the counts as `X-ModelSure-Accepted`, `X-ModelSure-Kept-In-Full`, `X-ModelSure-Skipped` and `X-ModelSure-Rejected` headers instead. When self-hosted, requests from the same machine need no key (`ingest.allow_keyless_localhost: false` turns this off); Cloud always needs one.
 
 Only a small share of prompts and answers is kept (5%, at most 200 per workload per day), secrets and personal data are masked before anything is stored, and every request still counts towards volume and spend. Image, audio and video calls are counted but never kept in full; their workloads say "not supported yet". Workloads are named by `modelsure.workload`, LangChain and LangGraph runs (`traceloop.workflow.name` and the node), LiteLLM `metadata.workload` or tags, or otherwise by a fingerprint of the system prompt and tools; `workloads.group_by: ["tags.tenant_id"]` splits them further.
 
@@ -78,7 +80,7 @@ Not masked: names, postal addresses, dates of birth, passport, driving licence a
 
 `modelsure migrate` and `modelsure audit` answer the wider question of which models your code uses and when each is retired. For example `modelsure migrate --from gemma4:31b --input traffic.jsonl --only open-weight --host self_hosted --price qwen4-35b-a3b=0.1/0.4`, or `--to qwen4-35b-a3b@gpu` to name the endpoint. `modelsure audit --host azure` uses Azure's retirement dates.
 
-On a machine without internet, copy a signed `models.json` and `models.json.sig` across and run `modelsure feed import models.json`, or set `MODELSURE_FEED=file:///path/to/models.json`; `modelsure feed status` shows which copy is in use. `modelsure sources` lists where requests came from; `modelsure purge <workload>` and `modelsure org purge` delete data after asking.
+The model feed (models, prices and retirement dates) is bundled and refreshed from `modelsure.dev` when the copy in use is over six hours old. `MODELSURE_FEED=off` makes no network call; `MODELSURE_FEED=https://…` uses a mirror. On a machine without internet, copy a signed `models.json` and `models.json.sig` across and run `modelsure feed import models.json` (it is used even with the feed off, when newer than the bundled copy), or set `MODELSURE_FEED=file:///path/to/models.json`; `modelsure feed status` shows which copy is in use. `modelsure sources` lists where requests came from; `modelsure purge <workload>` and `modelsure org purge` delete data after asking.
 
 ## Settings
 
@@ -94,7 +96,7 @@ Defaults suit one machine. Change them in `modelsure.yaml` or with environment v
 | `MODELSURE_INGEST__RETENTION_DAYS` | `30` | Days request text is kept (1, 7, 14, 30, 60 or 90; 0 deletes it once a benchmark is built) |
 | `MODELSURE_WORKER__SHUTDOWN_GRACE_S` | `8` | How long running jobs and requests get to finish on shutdown; an unfinished job goes back to the queue and starts again |
 
-Install extras with `uv sync --extra postgres --extra s3` (or `pip install 'modelsure[postgres,gcs]'`). Run `modelsure db upgrade` before starting a new version; it is safe to run repeatedly and from several places at once. Every server answers `GET /healthz`, and every mode stops cleanly on SIGTERM. See `src/modelsure/config.py` for the full list.
+Extras: `postgres`, `s3`, `gcs` and `otel` (`uv sync --all-extras` installs them all; a deployment picks what it needs, for example `pip install 'modelsure[postgres,gcs]'`). Run `modelsure db upgrade` before starting a new version; it is safe to run repeatedly and from several places at once. Every server answers `GET /healthz`, and every mode stops cleanly on SIGTERM. See `src/modelsure/config.py` for the full list.
 
 ## Folder map
 
@@ -122,4 +124,4 @@ uv run pytest
 
 Tests run offline against the fake server in `tests/fakes/`; no provider keys are needed.
 
-Engines are plug-ins. A package can register its own under the `modelsure.engines` entry-point group and be chosen with `engine: <name>` in `modelsure.yaml`; see `src/modelsure/eval/__init__.py` for the interface.
+Engines and importers are plug-ins: [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) shows how to add either, with examples that run.

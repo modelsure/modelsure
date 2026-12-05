@@ -456,7 +456,7 @@ class Results:
         rows.sort(key=lambda r: (bool(r[0]["critical"]), -r[3], r[0]["id"]))
         total = len(self.ws.workload_rows)
         head = [
-            f"# modelsure export --format {fmt} --plan {plan['id']}",
+            f"# ModelSure export ({fmt}), plan {plan['id']}",
             f"# {plan['label']}",
             f"# {len(rows)} of {total} workloads move · projected ${plan['monthly_usd']:,.2f} per "
             f"month · prices as of {dt.datetime.now(dt.UTC).date().isoformat()}",

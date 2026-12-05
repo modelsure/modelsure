@@ -41,7 +41,7 @@ describe('fixtures', () => {
         const snap = await ds.getSnapshot();
         for (const p of snap.cost_projection.plans) {
           const text = await ds.exportDiff(p.id, 'litellm');
-          expect(text).toContain(`--plan ${p.id}`);
+          expect(text).toContain(`plan ${p.id}`);
           if (p.workloads_moved.length) expect(text).toContain('+++ b/config.yaml');
         }
       });

@@ -121,7 +121,7 @@ function Cost({ data }: { data: MatrixData & { models: Model[] } }) {
     return (
       <>
         <MatrixHeader snapshots={data.snapshots} currentId={snapshot.id} />
-        <EmptyState>Cost needs at least one test run. Run <code>modelsure run --models &lt;model&gt;</code> first.</EmptyState>
+        <EmptyState>Cost needs at least one test run. Run <code>modelsure run &lt;workload&gt; --model &lt;model&gt;</code> first.</EmptyState>
       </>
     );
   }

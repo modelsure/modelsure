@@ -1,0 +1,38 @@
+name: Importer for another format
+description: Ask for `modelsure import` to read logs from a tool or gateway it does not know yet.
+title: "Importer: "
+labels: ["importer"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        An importer turns one log or export format into requests ModelSure can test. The steps for writing one are in docs/ARCHITECTURE.md, "Adding an importer"; you are welcome to send it yourself.
+        **Before pasting a sample, replace every prompt, answer, name, id and key with made-up text.**
+  - type: input
+    id: tool
+    attributes:
+      label: Tool or gateway
+      description: The product, and the version if you know it.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How the logs are produced
+      description: The export or logging feature you use, and a link to its documentation describing the format.
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: A redacted sample
+      description: Two or three records, exactly as the tool writes them (JSON, JSON Lines or CSV), with all content replaced.
+      render: text
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you like to write it?
+      options:
+        - "Yes, with some pointers"
+        - "No, but I can test it on real exports"
+        - "No"

@@ -1,0 +1,23 @@
+# Optional quick checks before each commit. The hooks use the tools `make install` installed, so
+# they download nothing. To turn them on: `uvx pre-commit install`. `make check` is what CI runs.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check (engine)
+        # Run from engine/ so first-party imports sort the same way as `make lint`.
+        entry: sh -c 'cd engine && uv run --no-sync ruff check .'
+        language: system
+        pass_filenames: false
+        files: ^engine/.*\.py$
+      - id: ruff-format
+        name: ruff format (engine)
+        entry: sh -c 'cd engine && uv run --no-sync ruff format --check .'
+        language: system
+        pass_filenames: false
+        files: ^engine/.*\.py$
+      - id: eslint
+        name: eslint
+        entry: pnpm exec eslint --max-warnings 0
+        language: system
+        files: ^(app/src|sdk/js/src|sdk/js/test|scripts)/.*\.(ts|tsx|mjs|js)$

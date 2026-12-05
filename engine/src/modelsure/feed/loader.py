@@ -55,14 +55,19 @@ def load_feed(
 ) -> Feed:
     """The newest trustworthy model feed available.
 
-    `offline=True`, or `MODELSURE_FEED=off` in the environment, uses the bundled copy and makes
-    no network call. `data_dir` defaults to `$MODELSURE_DATA_DIR` or `~/.modelsure`; the cache
-    lives in its `feed/` folder. `client` lets tests and callers supply their own httpx client.
+    `offline=True`, or `MODELSURE_FEED=off` in the environment, makes no network call: it uses
+    the bundled copy, or a newer one brought in with `modelsure feed import`. `data_dir`
+    defaults to `$MODELSURE_DATA_DIR` or `~/.modelsure`; the cache lives in its `feed/` folder.
+    `client` lets tests and callers supply their own httpx client.
     """
     environ = os.environ if environ is None else environ
     bundled = load_bundled()
     source = environ.get("MODELSURE_FEED", "").strip()
     if offline or source.lower() in {"off", "false", "0", "no"}:
+        # No network, but a newer copy brought in with `modelsure feed import` still counts.
+        imported, _ = _read_cache(_data_dir(data_dir, environ) / "feed")
+        if imported is not None and imported.as_of > bundled.as_of:
+            return _with(imported, notice=f"Using the imported model feed ({imported.as_of}).")
         return _with(
             bundled, notice=f"Using the model feed bundled with this version ({bundled.as_of})."
         )

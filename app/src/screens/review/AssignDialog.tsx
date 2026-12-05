@@ -10,7 +10,7 @@ import { fmtCount, fmtRate } from '../../lib/format';
 
 export interface AssignPreset { benchId: string; contenderId: string }
 
-/** Assign cases of one bench × contender to a reviewer (spec §3.3 Queue, CLI `modelsure review assign`). */
+/** Assign cases of one bench × contender to a reviewer (spec §3.3 Queue). */
 export function AssignDialog({ open, preset, onClose, onAssigned }: {
   open: boolean;
   preset: AssignPreset | null;

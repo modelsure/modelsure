@@ -1,7 +1,8 @@
 # Release: on a version tag (v0.1.0a1, v0.2.0, ...) build and publish everything a release ships.
 #
 #   image   ghcr.io/<owner>/modelsure:<version>, amd64 + arm64, with SBOM and provenance
-#           attestations, signed keylessly with cosign
+#           attestations, signed keylessly with cosign; also copied to each Artifact Registry
+#           repository in IMAGE_REPOSITORIES (the ModelSure Cloud regions)
 #   chart   oci://ghcr.io/<owner>/charts/modelsure:<chart version>
 #   python  modelsure on PyPI (wheel and sdist, web app inside), by trusted publishing
 #   npm     modelsure on npm (sdk/js), with provenance
@@ -9,7 +10,9 @@
 # Every publish step is off until its repository variable is set to "true" (Settings, Secrets and
 # variables, Actions, Variables): PUBLISH_IMAGE, PUBLISH_CHART, PUBLISH_PYPI, PUBLISH_NPM. With
 # them off, the workflow still builds and checks everything, so a tag is a full dry run.
-# See deploy/README.md, "Releasing", for the one-time setup each switch needs.
+# The Artifact Registry copy also needs GCP_WORKLOAD_IDENTITY_PROVIDER, IMAGE_PUSH_SERVICE_ACCOUNT
+# and IMAGE_REPOSITORIES (space-separated image paths without a tag), from the modelsure-cloud
+# runbook's first-time setup. See deploy/README.md, "Releasing", for every switch.
 
 name: Release
 
@@ -73,7 +76,7 @@ jobs:
         run: uv build
       - name: Check the web app is inside the wheel
         working-directory: engine
-        run: unzip -l dist/*.whl | grep -q 'modelsure/api/static/index.html'
+        run: grep -q 'modelsure/api/static/index.html' < <(unzip -l dist/*.whl)
       - uses: actions/upload-artifact@v4
         with:
           name: python-dist
@@ -154,6 +157,29 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      # The same image (same digest) in each ModelSure Cloud region's Artifact Registry, through
+      # Workload Identity Federation: no stored key. Those repositories keep tags immutable, so
+      # only the version tag is copied.
+      - uses: google-github-actions/auth@v3
+        id: gcp
+        if: env.PUSH == 'true' && vars.IMAGE_REPOSITORIES != ''
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.IMAGE_PUSH_SERVICE_ACCOUNT }}
+          token_format: access_token
+      - name: Copy the image to Artifact Registry
+        if: env.PUSH == 'true' && vars.IMAGE_REPOSITORIES != ''
+        env:
+          REPOSITORIES: ${{ vars.IMAGE_REPOSITORIES }}
+          TOKEN: ${{ steps.gcp.outputs.access_token }}
+          SOURCE: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          VERSION: ${{ needs.version.outputs.python }}
+        run: |
+          for repo in $REPOSITORIES; do
+            echo "$TOKEN" | docker login --username oauth2accesstoken --password-stdin "https://${repo%%/*}"
+            docker buildx imagetools create --tag "$repo:$VERSION" "$SOURCE"
+            echo "Copied to $repo:$VERSION" >>"$GITHUB_STEP_SUMMARY"
+          done
 
   chart:
     name: Helm chart

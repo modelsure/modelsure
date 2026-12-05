@@ -182,7 +182,7 @@ app.kubernetes.io/component: {{ .component }}
 {{- if .Values.config }}
 - name: config
   configMap:
-    name: {{ include "modelsure.fullname" . }}
+    name: {{ include "modelsure.fullname" . }}-config
     items:
       - key: modelsure.yaml
         path: modelsure.yaml

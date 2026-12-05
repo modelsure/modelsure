@@ -39,7 +39,6 @@ jobs:
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
-              - 'tsconfig.base.json'
               - 'eslint.config.mjs'
               - '.github/workflows/ci.yml'
 

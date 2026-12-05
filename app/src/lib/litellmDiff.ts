@@ -1,4 +1,4 @@
-// Text of `modelsure export --diff litellm|patch` for one plan. ModelSure produces diffs; it never applies them.
+// Text of the config change (LiteLLM config or a patch) for one plan, as `modelsure export` prints it. ModelSure produces diffs; it never applies them.
 import type { Contender, Workload } from '@fixtures/types';
 import type { Assignment, Plan } from './plans';
 import { fmtDate, fmtMoney } from './format';
@@ -63,7 +63,7 @@ export function buildDiff({ plan, assignments, workloads, contenders, asOf, form
     .sort((x, y) => Number(x.w.critical) - Number(y.w.critical) || y.saving - x.saving || x.w.id.localeCompare(y.w.id));
 
   const head = [
-    `# modelsure export --diff ${format} --plan ${plan.id}`,
+    `# ModelSure export (${format}), plan ${plan.id}`,
     `# ${plan.label}`,
     `# ${rows.length} of ${workloads.length} workloads move · projected ${fmtMoney(plan.monthly_usd)} per month · prices as of ${fmtDate(asOf)}`,
     '# ModelSure does not apply this change. Review it and merge it in your own repository.',

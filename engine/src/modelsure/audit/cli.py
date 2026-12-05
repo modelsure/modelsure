@@ -68,7 +68,9 @@ class _Command(click.Command):
     help="Print a modelsure.audit/v1 object instead of the table.",
 )
 @click.option(
-    "--offline", is_flag=True, help="Use the model feed bundled with this version; no network call."
+    "--offline",
+    is_flag=True,
+    help="No network call: use the bundled model feed, or a newer imported one.",
 )
 @click.option(
     "--fail-within-days",
@@ -135,7 +137,11 @@ def audit(
     is_flag=True,
     help="Skip the cost confirmation. The run still stops at budget.max_run_usd.",
 )
-@click.option("--offline", is_flag=True, help="Use the model feed bundled with this version.")
+@click.option(
+    "--offline",
+    is_flag=True,
+    help="No network call: use the bundled model feed, or a newer imported one.",
+)
 @click.option(
     "--endpoint",
     metavar="NAME",

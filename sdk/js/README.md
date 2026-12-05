@@ -8,6 +8,8 @@ Send a copy of your app's model calls to [ModelSure](https://modelsure.dev), whi
 npm install modelsure
 ```
 
+> `modelsure` 0.1.0-alpha.1 is not on npm yet. Until it is, build it from a clone of the repository and install the file: `pnpm install && pnpm --filter modelsure build && (cd sdk/js && npm pack)`, then `npm install /path/to/sdk/js/modelsure-0.1.0-alpha.1.tgz` in your app.
+
 ```ts
 import { init, wrap } from "modelsure";
 import OpenAI from "openai";

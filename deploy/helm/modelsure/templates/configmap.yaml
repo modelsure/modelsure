@@ -22,9 +22,21 @@ data:
   {{- end }}
   {{- if .Values.config }}
   MODELSURE_CONFIG: /etc/modelsure/modelsure.yaml
-  modelsure.yaml: |
-    {{- toYaml .Values.config | nindent 4 }}
   {{- end }}
   {{- range $key, $value := .Values.settings }}
   MODELSURE_{{ $key | upper }}: {{ $value | toString | quote }}
   {{- end }}
+{{- if .Values.config }}
+---
+# modelsure.yaml on its own, mounted as a file: the ConfigMap above is loaded as environment
+# variables, where a key with a dot in it does not belong.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "modelsure.fullname" . }}-config
+  labels:
+    {{- include "modelsure.labels" . | nindent 4 }}
+data:
+  modelsure.yaml: |
+    {{- toYaml .Values.config | nindent 4 }}
+{{- end }}

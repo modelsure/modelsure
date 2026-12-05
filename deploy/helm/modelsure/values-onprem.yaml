@@ -1,15 +1,16 @@
 # On-premise and air-gapped: images from your own registry, Postgres in the cluster or your own,
 # an S3-compatible object store (Ceph, MinIO, SeaweedFS ...), no calls to the internet.
-#
-# Before installing (once), in the release namespace:
-#   - push the image to your registry (see deploy/README.md, "Air-gapped")
+# deploy/README.md, "Air-gapped", walks through every step; in short, before installing, in the
+# release namespace:
+#   - push the image to your registry
 #   - a Postgres and an S3-compatible store. To try this out, deploy/helm/examples/ has small
 #     ones (postgres.yaml, objectstore.yaml) that match the names used below.
 #   - Secrets for the database URL and the object store keys:
-#       kubectl create secret generic modelsure-db \
+#       kubectl -n modelsure create secret generic modelsure-db \
 #         --from-literal=database-url='postgresql://modelsure:PASSWORD@modelsure-postgres:5432/modelsure'
-#       kubectl create secret generic modelsure-s3 \
+#       kubectl -n modelsure create secret generic modelsure-s3 \
 #         --from-literal=aws-access-key-id=KEY --from-literal=aws-secret-access-key=SECRET
+# Then replace registry.internal.example.com, the model endpoint and the model names below.
 mode: split
 
 image:
@@ -19,7 +20,8 @@ image:
   # digest: sha256:...
 # imagePullSecrets: [{name: regcred}]
 
-# Never fetch the model feed: use the copy bundled in the image.
+# Never fetch the model feed: use the copy bundled in the image. To update it by hand, see
+# deploy/README.md, "Updating the model feed without internet".
 feed: "off"
 
 database:
@@ -38,6 +40,29 @@ blobStore:
 #   url: ""
 #   persistence: {existingClaim: modelsure-blobs}
 
+# Where comparisons call models: your in-house OpenAI-compatible server (vLLM here; a LiteLLM
+# proxy works the same way with kind: litellm). The AI judge must come from a different maker than
+# both models it compares, so list judges from at least two other makers.
+config:
+  endpoints:
+    - name: vllm
+      base_url: http://vllm.inference.svc.cluster.local:8000/v1
+      kind: vllm
+      # api_key_env: VLLM_API_KEY    # if the server wants a key; pass it with extraEnv below
+      models:
+        - openai/gpt-oss-120b
+        - Qwen/Qwen3-32B
+        - meta-llama/Llama-3.3-70B-Instruct
+        - mistralai/Mistral-Small-3.2-24B-Instruct-2506
+  judge:
+    models:
+      - {model: meta-llama/Llama-3.3-70B-Instruct, endpoint: vllm, provider: meta, open_weight: true}
+      - {model: mistralai/Mistral-Small-3.2-24B-Instruct-2506, endpoint: vllm, provider: mistral, open_weight: true}
+
+# extraEnv:
+#   - name: VLLM_API_KEY
+#     valueFrom: {secretKeyRef: {name: vllm, key: api-key}}
+
 api:
   replicas: 2
 ingest:
@@ -45,8 +70,8 @@ ingest:
 worker:
   replicas: 1
 
-# Allow only DNS, the database and the object store. Add your model endpoints (an in-house
-# LiteLLM proxy or vLLM server) to compare models.
+# Allow only DNS, the database, the object store and the model endpoint. Only the worker calls
+# models, but every component gets the same rules, which keeps them simple.
 networkPolicy:
   enabled: true
   egress:
@@ -58,3 +83,9 @@ networkPolicy:
       - to:
           - podSelector: {matchLabels: {app.kubernetes.io/name: modelsure-objectstore}}
         ports: [{port: 8333, protocol: TCP}]
+      # The model endpoint, here vLLM pods in the `inference` namespace. For a server outside the
+      # cluster, use an ipBlock instead: - to: [{ipBlock: {cidr: 10.20.0.0/16}}]
+      - to:
+          - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: inference}}
+            podSelector: {matchLabels: {app.kubernetes.io/name: vllm}}
+        ports: [{port: 8000, protocol: TCP}]

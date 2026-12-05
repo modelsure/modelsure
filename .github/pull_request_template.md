@@ -8,7 +8,8 @@
 
 ## Checklist
 
-- [ ] Tests added or updated, and the checks in CONTRIBUTING.md pass locally
+- [ ] Tests added or updated, and `make check` passes locally
 - [ ] User-facing text is plain language in British English
 - [ ] No real prompts, customer data or keys in code, tests or fixtures
 - [ ] CHANGELOG.md updated under "Unreleased" if a user would notice
+- [ ] Docs updated, and every command they show still works

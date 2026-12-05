@@ -15,7 +15,7 @@ import { notTestable } from '../../lib/modality';
 /**
  * Adds a model to compare. Lists models from the model feed that are not compared yet. Against `modelsure serve`
  * (runs capability on) "Add and test" adds them and tests every current benchmark of a text workload; otherwise it
- * shows the `modelsure run --models …` command (alias of --contenders) to run from a terminal.
+ * shows the `modelsure run <workload> --model …` commands to run from a terminal.
  */
 export function AddContenderDialog({ open, onClose, contenders, onChanged }: {
   open: boolean;
@@ -76,8 +76,10 @@ export function AddContenderDialog({ open, onClose, contenders, onChanged }: {
   const close = () => { setRuns(null); setError(null); onClose(); };
 
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
-  const ids = picked.length ? picked.join(',') : '<model>';
-  const cmd = `$ modelsure run --models ${ids}\n# Prints a cost estimate with its range and asks before it calls any model.\n# Models already compared are not tested again.`;
+  const cmd = [
+    '# Once per workload and model. A run that would go over the testing budget waits; --allow-over-budget starts it anyway.',
+    ...(picked.length ? picked : ['<model>']).map((id) => `$ modelsure run <workload> --model ${id}`),
+  ].join('\n');
 
   return (
     <Dialog

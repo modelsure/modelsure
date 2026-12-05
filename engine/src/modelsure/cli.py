@@ -374,7 +374,8 @@ def import_(obj: Context, source: str, format_name: str, workload: str | None) -
     obj.drain()
     click.echo(
         f"Imported {result.accepted:,} requests from {name} "
-        f"({result.bodies_kept:,} kept in full, {len(result.workloads)} workloads)."
+        f"({result.bodies_kept:,} kept in full, {len(result.workloads)} "
+        f"workload{'' if len(result.workloads) == 1 else 's'})."
     )
     if result.source_format and get_importer(result.source_format).beta:
         click.echo(

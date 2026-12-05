@@ -5,7 +5,6 @@ import { BudgetLine } from '../../components/BudgetLine';
 import { useData } from '../../data/useData';
 import type { DataSource } from '../../data/DataSource';
 import { Button } from '../../components/Button';
-import { CodeBlock } from '../../components/CodeBlock';
 import { Dialog } from '../../components/Dialog';
 import { EmptyState, ErrorLine } from '../../components/EmptyState';
 import { SkeletonRows } from '../../components/SkeletonRows';
@@ -77,9 +76,10 @@ export default function WatchScreen() {
       <Dialog open={adding} onClose={close} title="Add a Watch rule">
         <p className="muted">
           A rule tests the benchmarks in its scope again when a model is released, changes price or retires, and posts the results that changed.
-          Add it from your terminal, then send a test message.
         </p>
-        <CodeBlock title="terminal" code={'$ modelsure watch add --on release,reprice,retire --notify slack:#llm-models\n$ modelsure watch test\n$ modelsure watch list'} />
+        <p className="muted">
+          Planned, not available yet. Until then, <code>modelsure audit</code> lists the models your code uses and when each retires or changes price.
+        </p>
       </Dialog>
     </div>
   );

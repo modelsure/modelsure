@@ -32,7 +32,7 @@ deployment: self_hosted
 region: ""
 
 # -- The model feed (new releases, price changes, retirements).
-#   on   fetch the signed feed from modelsure.dev once a day
+#   on   fetch the signed feed from modelsure.dev when the copy it has is over six hours old
 #   off  use the copy bundled in the image and never call out; use this when air-gapped
 feed: "on"
 
@@ -113,7 +113,8 @@ extraInitContainers: []
 extraContainers: []
 
 # -- Renders an ExternalSecret (External Secrets Operator) that writes a Secret named
-# `<release>-modelsure-external`. Point adminToken/database/blobStore.s3 existingSecret at it.
+# `<fullname>-external` (`modelsure-external` for a release named modelsure). Point
+# adminToken/database/blobStore.s3 existingSecret at it.
 externalSecret:
   enabled: false
   refreshInterval: 1h
@@ -155,7 +156,7 @@ securityContext:
     drop: [ALL]
 
 # -- Seconds a stopping pod gets to finish requests and jobs. Keep it above
-# WORKER__SHUTDOWN_GRACE_S (30 by default).
+# WORKER__SHUTDOWN_GRACE_S (8 by default); an unfinished job goes back to the queue.
 terminationGracePeriodSeconds: 45
 
 # -- Spread replicas of each component across nodes and zones when the cluster allows it.

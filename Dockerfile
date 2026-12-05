@@ -23,7 +23,7 @@ ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
 WORKDIR /src
 RUN corepack enable
 # Manifests first, so dependencies are only fetched again when they change.
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY app/package.json app/
 COPY sdk/js/package.json sdk/js/
 RUN pnpm install --frozen-lockfile --filter app

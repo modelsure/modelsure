@@ -3,7 +3,7 @@
  * v1.2: Mulberry. Neutrals carry a mulberry undertone; saturated brand only in
  * small precise places (link, focus, selection, current nav). New: --brand-*,
  * --gradient-brand. Every v1.0/v1.1 token name still works.
- * Source of truth: brand/guidelines.md. Same values in brand/tokens.json.
+ * Same values in brand/tokens.json.
  *
  * Import as-is. Light is the default; dark applies with
  * [data-theme="dark"] on any element, or with the OS setting when no

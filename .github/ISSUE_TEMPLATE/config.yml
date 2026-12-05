@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Model feed correction (a model, price or retirement date)
+    url: https://github.com/modelsure/model-feed/issues/new?template=model-change.yml
+    about: Models, prices and dates come from the model feed. Report a correction there, with a link to the provider's page.
   - name: Report a security problem
     url: https://github.com/modelsure/modelsure/security/advisories/new
     about: Please report vulnerabilities privately, as described in SECURITY.md.

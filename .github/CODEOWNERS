@@ -1,0 +1,11 @@
+# Who is asked to review changes to each part. Later lines win.
+# Placeholder: replace @modelsure/maintainers with the real team or people before turning on
+# "Require review from Code Owners" in branch protection.
+
+*                       @modelsure/maintainers
+
+/engine/                @modelsure/maintainers
+/app/                   @modelsure/maintainers
+/sdk/                   @modelsure/maintainers
+/deploy/                @modelsure/maintainers
+/.github/workflows/     @modelsure/maintainers

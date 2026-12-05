@@ -69,6 +69,21 @@ def test_a_feed_signed_by_the_next_key_is_trusted(
     import_feed(path, data_dir=tmp_path / "data", environ={})
 
 
+def test_an_imported_copy_newer_than_the_bundled_one_is_used_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = Ed25519PrivateKey.generate()
+    current = loader.public_keys()
+    monkeypatch.setattr(loader, "public_keys", lambda: [*current, key.public_key()])
+    bundled_as_of = loader.load_bundled().as_of.isoformat()
+    newer = BODY.replace(f'"as_of": "{bundled_as_of}"'.encode(), b'"as_of": "2099-01-01"', 1)
+    path = _copy(tmp_path / "usb", body=newer, sig=base64.b64encode(key.sign(newer)))
+    import_feed(path, data_dir=tmp_path / "data", environ={})
+    feed = load_feed(data_dir=tmp_path / "data", environ={"MODELSURE_FEED": "off"})
+    assert (feed.origin, feed.as_of.isoformat()) == ("cache", "2099-01-01")
+    assert feed.notice == "Using the imported model feed (2099-01-01)."
+
+
 def test_feed_commands(tmp_path: Path) -> None:
     path = _copy(tmp_path / "usb")
     base = ["--config", str(tmp_path / "none.yaml"), "--data-dir", str(tmp_path / "data")]

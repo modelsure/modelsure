@@ -1,5 +1,4 @@
 // The route table (the browser router is made in routes.ts). Route components live beside the table; Fast Refresh reloads this file in full, which is fine here.
-/* eslint-disable react-refresh/only-export-components */
 import { Navigate, Outlet, ScrollRestoration, useLocation, useParams, useRouteError, type RouteObject } from 'react-router';
 import { DataProvider } from './data/context';
 import { AppShell } from './components/AppShell';

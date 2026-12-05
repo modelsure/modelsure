@@ -134,7 +134,7 @@ function Settings({ data, deployment, me, head }: {
       )}
       <p className="note" id="save-note">
         {cloud
-          ? 'ModelSure Cloud keeps these settings for your organisation. Testing budget, members and display save here; the rest is read by the CLI after modelsure login.'
+          ? 'ModelSure Cloud keeps these settings for your organisation. Testing budget, members and display save here.'
           : data.caps.saveSettings
             ? 'Changes are written to modelsure.yaml.'
             : 'Testing budget, members and display save here. The rest of this page reads modelsure.yaml and does not write it: change a setting, copy the file at the end of the page, and restart modelsure serve.'}
@@ -359,8 +359,8 @@ function DataSection({ deployment, sources, editable }: { deployment: Deployment
         </>
       ) : (
         <>
-          <p className="settings-lede">Delete a source and everything derived from it from the command line. Requests kept in full that are not in a benchmark are kept for <code>privacy.retention_days</code> (30 by default).</p>
-          <CodeBlock title="terminal" code={`$ modelsure purge --source ${sources[0]?.id ?? '<source-id>'}`} />
+          <p className="settings-lede">Delete a workload and everything derived from it, or everything stored for the organisation, from the command line. Requests kept in full that are not in a benchmark are kept for <code>ingest.retention_days</code> (30 by default).</p>
+          <CodeBlock title="terminal" code={'$ modelsure purge <workload>\n$ modelsure org purge'} />
         </>
       )}
     </section>

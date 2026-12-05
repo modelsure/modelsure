@@ -1157,7 +1157,7 @@ function selfHosted(sc) {
   const host = laptop ? 'http://localhost' : compose ? 'http://modelsure-dev.halden.internal' : 'https://modelsure.halden.internal';
   const members = derivedMembers(sc), owner = members.find((m) => m.invited_by === 'modelsure');
   return {
-    deployment: { mode: 'self_hosted', version: '0.4.0', app_url: laptop || compose ? `${host}:4000` : host, ingest_url: `${host}:4318/v1/traces`, region: null, license: 'community',
+    deployment: { mode: 'self_hosted', version: '0.4.0', app_url: laptop || compose ? `${host}:4000` : host, ingest_url: laptop || compose ? `${host}:4318/ingest/v1/traces` : `${host}/ingest/v1/traces`, region: null, license: 'community',
       provider_keys: providerKeys(sc, 'env', [...sc.sources].sort((a, b) => a.connected_at.localeCompare(b.connected_at))[0].connected_at, owner ? owner.handle : 'modelsure') },
     members,
     capture: captureFromSources(sc),
@@ -1357,7 +1357,7 @@ for (const id of ['first-run', 'forced-migration', 'fleet-cost', 'agent-tools', 
     { handle: 'reviewer.arjun', name: PEOPLE['reviewer.arjun'], email: 'arjun.dummy@halden.example', role: 'reviewer', access: 'account', workload_ids: ['card-dispute'], languages: [], invited_by: 'dev.kiran', invited_at: '2026-12-03T09:00:00Z', joined_at: null },
   ];
   const sc1 = { contenders: contenderList(['gemini-3.6-flash'], FLEET_4), snapshots: [s] };
-  const deployment = { mode: 'cloud', version: '0.4.0', app_url: 'https://app.modelsure.dev', ingest_url: 'https://app.modelsure.dev/otlp/v1/traces', region: null, license: null,
+  const deployment = { mode: 'cloud', version: '0.4.0', app_url: 'https://app.modelsure.dev', ingest_url: 'https://ingest.us.modelsure.dev/ingest/v1/traces', region: null, license: null,
     provider_keys: providerKeys(sc1, 'encrypted', '2026-11-20T05:50:00Z', 'dev.kiran') };
   const watch = { id: 'watch-chat', name: 'Chat team: releases, price changes and retirements', scope_bench_ids: WIDS.map(current), triggers: ['released', 'repriced', 'retiring'], provider_filter: ['google', 'anthropic', 'openrouter'], channels: ['slack:#llm-models'], created_at: '2026-11-25T09:00:00Z' };
   const watch_events = SCEN['fleet-cost'].watch_events.map((e) => ({ ...e, watch_id: null, runs_triggered: 0, run_ids: [], cases_run: 0, cases_from_cache: 0, spend_usd: 0, notification_ids: [] }));
@@ -1689,7 +1689,7 @@ const VORDER2 = { switch: 0, not_enough_evidence: 1, dont_switch: 2 };   // §3.
   for (const w of workloads) { const kept = (w.monthly_volume / 30) * since(T('10:15')) * RATE; if (kept < 150) throw new Error(`onboarding: ${w.id} has only ${kept.toFixed(0)} requests kept in full by 10:15`); }
   const est = runEstimate({ benches: s.benches }, s, s.benches.map((b) => b.id), 100);
   const sc1 = { contenders: contenderList(['gpt-5.4'], CHOSEN).map((c) => ({ ...c, prompt_version: 'pay-v3' })), snapshots: [s] };
-  const deployment = { mode: 'cloud', version: '0.4.0', app_url: 'https://app.modelsure.dev', ingest_url: 'https://app.modelsure.dev/otlp/v1/traces', region: null, license: null,
+  const deployment = { mode: 'cloud', version: '0.4.0', app_url: 'https://app.modelsure.dev', ingest_url: 'https://ingest.us.modelsure.dev/ingest/v1/traces', region: null, license: null,
     provider_keys: providerKeys(sc1, 'encrypted', T('08:30'), 'dev.asha') };
   const member = { handle: 'dev.asha', name: 'Asha Example', email: 'asha.example@halden-payments.example', role: 'admin', access: 'account', workload_ids: null, languages: [], invited_by: 'modelsure', invited_at: T('08:05'), joined_at: T('08:05'), preferences: { detail: 'simple' } };
   const partial = { id: 'onboarding', sources: [src], workloads, benches: s.benches };

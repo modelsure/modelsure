@@ -1,16 +1,16 @@
 {
-  "name": "modelsure-workspace",
+  "name": "modelsure-repository",
   "private": true,
   "packageManager": "pnpm@10.9.0",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "dev": "pnpm -r --parallel dev",
+    "dev": "pnpm --filter app dev",
     "build": "pnpm -r build && node scripts/check-copy.mjs",
     "lint": "eslint .",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test",
+    "test": "pnpm -r test && node fixtures/check.mjs && node scripts/contract-schema.mjs --check",
     "check-copy": "node scripts/check-copy.mjs"
   },
   "devDependencies": {
