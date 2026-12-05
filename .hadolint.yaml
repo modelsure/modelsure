@@ -1,0 +1,4 @@
+# DL3006 wants a version tag on every FROM line. The base images are pinned by tag and digest in
+# the ARG lines at the top of the Dockerfile, which hadolint does not follow.
+ignored:
+  - DL3006
