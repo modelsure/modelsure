@@ -18,7 +18,7 @@ x-modelsure: &modelsure
   image: ${MODELSURE_IMAGE:-ghcr.io/modelsure/modelsure:latest}
   restart: unless-stopped
   env_file:
-    - path: .env
+    - path: ${MODELSURE_ENV_FILE:-.env}
       required: false
   environment: &modelsure-env
     MODELSURE_DATABASE_URL: postgresql://modelsure:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/modelsure

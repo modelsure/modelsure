@@ -20,13 +20,15 @@ services:
     # Every line of .env reaches the container, so any setting from engine/README.md
     # (MODELSURE_INGEST__RETENTION_DAYS, LITELLM_API_KEY, ...) can be set there.
     env_file:
-      - path: .env
+      - path: ${MODELSURE_ENV_FILE:-.env}
         required: false
     environment:
       MODELSURE_MODE: all
       MODELSURE_ADMIN_TOKEN: ${MODELSURE_ADMIN_TOKEN:?Set MODELSURE_ADMIN_TOKEN in .env first (see .env.example)}
     ports:
       - ${MODELSURE_BIND:-127.0.0.1}:${MODELSURE_PORT:-4000}:4000
+      # The same ingest routes on the port SDKs and OpenTelemetry exporters use by default.
+      - ${MODELSURE_BIND:-127.0.0.1}:${MODELSURE_INGEST_PORT:-4318}:4318
     volumes:
       - modelsure-data:/data
     # The image needs nothing more than this: no root, no capabilities, no writes outside /data.

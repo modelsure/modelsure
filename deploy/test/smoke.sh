@@ -15,7 +15,10 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 COMPOSE_DIR="$ROOT/deploy/compose"
 IMAGE=${IMAGE:-modelsure:dev}
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/modelsure-smoke.XXXXXX")
+# Scratch files are mounted into containers, so they live inside the repository: Colima and
+# Lima share only the home folder with Docker, and a folder under $TMPDIR would mount empty.
+mkdir -p "$ROOT/dist"
+WORK=$(mktemp -d "$ROOT/dist/smoke.XXXXXX")
 ONE=ms-smoke-one
 SPLIT=ms-smoke-split
 PORT_ONE=14000
@@ -29,7 +32,7 @@ fail() { printf '    FAIL %s\n' "$*" >&2; exit 1; }
 compose() { # compose <project> <file> <args...>
   local project=$1 file=$2
   shift 2
-  MODELSURE_IMAGE="$IMAGE" docker compose --project-name "$project" --project-directory "$COMPOSE_DIR" \
+  MODELSURE_IMAGE="$IMAGE" MODELSURE_ENV_FILE="$WORK/env" docker compose --project-name "$project" --project-directory "$COMPOSE_DIR" \
     --env-file "$WORK/env" -f "$COMPOSE_DIR/$file" "$@"
 }
 
