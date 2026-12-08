@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
-import wordmark from '@brand/logo/wordmark.svg?raw';
+import wordmark from '@brand/wordmark.svg?raw';
 import type { AccountStub } from '@fixtures/types';
 import { useSession } from '../data/context';
 import { useAccount } from '../data/hooks';

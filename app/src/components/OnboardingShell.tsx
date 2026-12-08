@@ -2,7 +2,7 @@
 // Self-hosted runs steps 2–6 inside the app shell instead, numbered "Step {i} of 5".
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
-import wordmark from '@brand/logo/wordmark.svg?raw';
+import wordmark from '@brand/wordmark.svg?raw';
 import { useSession } from '../data/context';
 import { toHome, type WelcomeStep } from '../lib/href';
 import { AppShell, ScenarioGate } from './AppShell';

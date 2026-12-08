@@ -80,7 +80,7 @@ Buckets are read with your usual cloud credentials (`gcloud auth application-def
 | [`sdk/test-vectors/`](sdk/test-vectors/) | Cases both SDKs and the server must agree on, such as what gets masked |
 | [`fixtures/`](fixtures/) | The data contract ([`types.ts`](fixtures/types.ts)) and the demo data the app and `modelsure demo` show |
 | [`deploy/`](deploy/) | Docker Compose, the Helm chart and their end-to-end checks |
-| [`brand/`](brand/) | Logo and design tokens used by the app |
+| [`brand/`](brand/) | The logo, icons and design tokens the app uses |
 | [`scripts/`](scripts/) | Building the app into the package, the plain-language checks and the contract schema |
 | [`docs/`](docs/) | [`ARCHITECTURE.md`](docs/ARCHITECTURE.md): how the parts fit, and how to add an engine or an importer |
 

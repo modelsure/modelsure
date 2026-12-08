@@ -74,7 +74,6 @@ Issues labelled [`good first issue`](https://github.com/modelsure/modelsure/labe
 
 - **`modelsure workloads --json`.** `results` has `--json`; `workloads` does not yet. The shape to print is `Workload` in `fixtures/types.ts`, and `engine/src/modelsure/contract.py` already builds it.
 - **A masking rule for UK National Insurance numbers**, in the `government_ids` category, following the steps above.
-- **Use the current symbol as the app's favicon.** `app/index.html` still points at the retired `brand/logo/favicon.svg`; the replacement is `brand/logo/symbol/symbol-favicon.svg` (see `brand/logo/README.md`).
 - **An importer for a gateway or tracing tool you use**, from its documented export format.
 
 ## Pull requests

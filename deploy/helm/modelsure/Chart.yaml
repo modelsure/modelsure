@@ -7,7 +7,7 @@ version: 0.1.0-alpha.1
 appVersion: "0.1.0a1"
 kubeVersion: ">=1.29.0-0"
 home: https://modelsure.dev
-icon: https://raw.githubusercontent.com/modelsure/modelsure/main/brand/logo/mark.svg
+icon: https://raw.githubusercontent.com/modelsure/modelsure/main/brand/icon.svg
 sources:
   - https://github.com/modelsure/modelsure
 keywords:
