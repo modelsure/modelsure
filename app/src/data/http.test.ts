@@ -9,7 +9,10 @@ describe('parseRuntimeConfig', () => {
     expect(c.capabilities?.runs).toBe(true);
   });
   it('reads what modelsure demo injects', () => {
-    expect(parseRuntimeConfig('{"data":"fixture"}', 'http')).toEqual({ data: 'fixture', capabilities: null });
+    expect(parseRuntimeConfig('{"data":"fixture"}', 'http')).toEqual({ data: 'fixture', capabilities: null, signIn: null });
+  });
+  it('reads the ways of signing in a Cloud server offers', () => {
+    expect(parseRuntimeConfig('{"data":"http","signIn":["google","okta"]}', 'fixture').signIn).toEqual(['google']);
   });
   it('falls back to the build setting with no tag or a broken one', () => {
     expect(parseRuntimeConfig(null, 'fixture').data).toBe('fixture');

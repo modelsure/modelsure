@@ -6,13 +6,16 @@ machines, set ``MODELSURE_ADMIN_TOKEN``; browsers then sign in once by opening
 ``http://host:4000/?token=<token>``, which swaps the token for a cookie.
 
 ModelSure Cloud needs real sign-in. That is a :class:`SignInProvider` plugged into
-:class:`Auth`; until one is configured, Cloud refuses app API calls with a plain 501 rather than
-letting anyone in. Ingest keys are separate and authenticate ``/ingest/v1`` on their own.
+:class:`Auth`, named by the ``sign_in_provider`` setting (``MODELSURE_SIGN_IN_PROVIDER``) as
+``<module>:<factory>`` and loaded by :func:`load_sign_in_provider`. Until one is configured,
+Cloud refuses app API calls with a plain 501 rather than letting anyone in. Ingest keys are
+separate and authenticate ``/ingest/v1`` on their own.
 """
 
 from __future__ import annotations
 
 import hmac
+import importlib
 import ipaddress
 from dataclasses import dataclass
 from typing import Protocol
@@ -21,8 +24,8 @@ from urllib.parse import urlencode
 from fastapi import HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 
-from modelsure.config import DeploymentMode, Settings
-from modelsure.store import DEFAULT_ORG
+from modelsure.config import ConfigError, DeploymentMode, Settings
+from modelsure.store import DEFAULT_ORG, Store
 
 COOKIE = "modelsure_admin"
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
@@ -49,9 +52,56 @@ class SignInProvider(Protocol):
 
     Return the principal for a signed-in request, or ``None`` when the request carries no valid
     session. The provider owns its cookies and routes; :class:`Auth` only asks this question.
+    A provider may also offer:
+
+    * ``router()``: its own routes, mounted by ``create_app``. Keep them under ``/auth/``, which
+      the web app never claims as a page.
+    * ``before_page(request)``: a response for a page request instead of the page, such as a
+      redirect to the log-in page; ``None`` serves the page.
+    * ``methods``: the ways of signing in it offers (``"github"``, ``"google"``), handed to the
+      web app so its log-in page shows a button for each. A button goes to
+      ``/auth/<method>/start?intent=create|log_in&next=<path>``; ``POST /auth/sign-out`` is the
+      app's Log out.
     """
 
     def principal(self, request: Request) -> Principal | None: ...
+
+
+def load_sign_in_provider(spec: str, settings: Settings, store: Store) -> SignInProvider | None:
+    """Build the sign-in named by ``spec``, ``"<module>:<factory>"``.
+
+    ``factory(settings, store)`` is called once at start and returns the provider, or ``None``
+    when its own configuration is absent (Cloud then answers 501, as with no provider). Anything
+    wrong with the name, the import or the factory is a :class:`ConfigError` saying which.
+    """
+    module_name, _, attribute = spec.partition(":")
+    if not module_name or not attribute:
+        raise ConfigError(
+            f"MODELSURE_SIGN_IN_PROVIDER is {spec!r}; write it as <module>:<factory>, for "
+            "example my_company.sign_in:create."
+        )
+    try:
+        module = importlib.import_module(module_name)
+    except ImportError as error:
+        raise ConfigError(
+            f"MODELSURE_SIGN_IN_PROVIDER names {module_name!r}, which cannot be imported "
+            f"({error}). Install the package that provides it."
+        ) from error
+    factory = getattr(module, attribute, None)
+    if not callable(factory):
+        raise ConfigError(
+            f"MODELSURE_SIGN_IN_PROVIDER names {attribute!r} in {module_name}, which has no "
+            "such function."
+        )
+    provider = factory(settings, store)
+    if provider is None:
+        return None
+    if not callable(getattr(provider, "principal", None)):
+        raise ConfigError(
+            f"{spec} did not return a sign-in provider (an object with a principal(request) "
+            "method)."
+        )
+    return provider  # type: ignore[no-any-return]
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -110,8 +160,8 @@ class Auth:
             raise HTTPException(
                 501,
                 "Sign-in is not configured on this server, so the app cannot be used yet. "
-                "ModelSure Cloud needs a sign-in provider; for a single team, run it self-hosted "
-                "(MODELSURE_DEPLOYMENT=self_hosted).",
+                "ModelSure Cloud needs a sign-in provider (MODELSURE_SIGN_IN_PROVIDER); for a "
+                "single team, run it self-hosted (MODELSURE_DEPLOYMENT=self_hosted).",
             )
         found = self.provider.principal(request)
         if found is None:
@@ -130,6 +180,14 @@ class Auth:
             and offered != ""
             and hmac.compare_digest(offered.encode(), expected.encode())
         )
+
+    def before_page(self, request: Request) -> Response | None:
+        """Answer a page request before the app is served: the provider's redirects on Cloud,
+        the admin-token swap self-hosted. ``None`` serves the page."""
+        if self.cloud:
+            hook = getattr(self.provider, "before_page", None)
+            return hook(request) if hook is not None else None
+        return self.token_sign_in(request)
 
     def token_sign_in(self, request: Request) -> Response | None:
         """Handle ``?token=…`` on a page URL: set the sign-in cookie, drop the token from the URL.

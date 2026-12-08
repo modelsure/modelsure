@@ -421,6 +421,9 @@ class Settings(_Section):
     # Lets the app and API answer requests from other machines. Without it, only this machine
     # (localhost) may use them; ingest keys are separate and unaffected.
     admin_token: str | None = None
+    # Cloud only: the sign-in to use, as "<module>:<factory>" (see modelsure.api.auth). Without
+    # one, a Cloud deployment refuses app API calls with a 501.
+    sign_in_provider: str | None = None
     ingest: IngestSettings = Field(default_factory=IngestSettings)
     endpoints: list[EndpointSettings] = Field(default_factory=list)
     judge: JudgeSettings = Field(default_factory=JudgeSettings)
@@ -516,6 +519,7 @@ _SHORT_ENV = {
     "ENGINE": "engine",
     "INGEST_TOKEN": "ingest_token",
     "ADMIN_TOKEN": "admin_token",
+    "SIGN_IN_PROVIDER": "sign_in_provider",
 }
 
 

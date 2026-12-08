@@ -1,25 +1,30 @@
 // What the server that sent this page says about itself. `modelsure serve` puts
 // <script id="modelsure-config" type="application/json">{"data":"http","capabilities":{…}}</script>
-// into index.html; `modelsure demo` puts {"data":"fixture"}. A dev server or a static host sends no tag,
+// into index.html, plus "signIn":["github","google"] on Cloud (the ways of signing in it offers);
+// `modelsure demo` puts {"data":"fixture"}. A dev server or a static host sends no tag,
 // and then the build-time VITE_DATA setting decides (fixtures unless it says "http").
 import type { Capabilities } from './DataSource';
 
-export interface RuntimeConfig { data: 'fixture' | 'http'; capabilities: Capabilities | null }
+export type SignInMethod = 'github' | 'google';
+export interface RuntimeConfig { data: 'fixture' | 'http'; capabilities: Capabilities | null; signIn: SignInMethod[] | null }
+
+const METHODS: readonly string[] = ['github', 'google'];
 
 let cached: RuntimeConfig | null = null;
 
 export function parseRuntimeConfig(text: string | null | undefined, fallback: RuntimeConfig['data']): RuntimeConfig {
   if (text) {
     try {
-      const raw = JSON.parse(text) as { data?: unknown; capabilities?: unknown };
+      const raw = JSON.parse(text) as { data?: unknown; capabilities?: unknown; signIn?: unknown };
       const data = raw.data === 'http' || raw.data === 'fixture' ? raw.data : fallback;
       const caps = raw.capabilities && typeof raw.capabilities === 'object' ? (raw.capabilities as Capabilities) : null;
-      return { data, capabilities: caps };
+      const signIn = Array.isArray(raw.signIn) ? (raw.signIn.filter((m) => METHODS.includes(m)) as SignInMethod[]) : null;
+      return { data, capabilities: caps, signIn };
     } catch {
       // A broken tag is treated as no tag.
     }
   }
-  return { data: fallback, capabilities: null };
+  return { data: fallback, capabilities: null, signIn: null };
 }
 
 export function runtimeConfig(): RuntimeConfig {

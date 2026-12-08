@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- **Pluggable sign-in for Cloud deployments.** `MODELSURE_SIGN_IN_PROVIDER=<module>:<factory>` names a sign-in provider that `create_app` loads at start; a wrong name stops the server with a sentence saying what is wrong, and Cloud without one still answers 501. A provider may mount its own routes under `/auth/`, redirect page loads (for example to `/login`), and list the ways of signing in it offers, which the web app's log-in page shows as buttons; the app's Log out posts to `/auth/sign-out`. Self-hosted installs are unchanged.
+
 ### Fixed
 
 - `export` no longer adds a second entry when run again, never writes two identical deployments, keeps the provider prefix, `api_key` and the rest of `litellm_params` of the entry it copies, edits a shared model name in place only when every workload calling it moves, and leaves comments, quoting and unrelated entries untouched. Run twice, the second run says the config already has the change.

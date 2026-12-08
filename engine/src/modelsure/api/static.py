@@ -25,7 +25,7 @@ APP_DIR = Path(__file__).parent / "static"
 IMMUTABLE = "public, max-age=31536000, immutable"
 NO_CACHE = "no-cache"
 # Paths that belong to the server, never to the single page: an unknown one is a plain 404.
-_SERVER_PREFIXES = ("api/", "ingest/", "healthz")
+_SERVER_PREFIXES = ("api/", "auth/", "ingest/", "healthz")
 
 BUILD_HINT = (
     "The web app is not built into this copy of ModelSure. The API is running at /api/v1. "

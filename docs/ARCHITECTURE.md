@@ -51,7 +51,7 @@ The model feed (`feed/`) sits beside this: a signed list of models, prices and r
 | `providers/` | Calling OpenAI-compatible endpoints, and prices |
 | `feed/` | Loading, verifying and caching the model feed |
 | `audit/` | `modelsure audit` and `modelsure migrate`: which models your code uses, and what replaces them |
-| `api/` | The FastAPI app: `/api/v1`, sign-in, the demo server and the built web app (`static/`, git-ignored) |
+| `api/` | The FastAPI app: `/api/v1`, sign-in (`auth.py`: the local admin, or a pluggable provider on Cloud), the demo server and the built web app (`static/`, git-ignored) |
 | `sdk/` | The Python SDK (`modelsure.init()`), including the masking rules |
 | `actions.py`, `contract.py`, `costs.py`, `export.py`, `report.py`, `suggest.py` | Shared operations, the app's data shapes, cost, exports, terminal text, model suggestions |
 
